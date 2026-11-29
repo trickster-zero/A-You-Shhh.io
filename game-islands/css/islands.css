@@ -349,6 +349,35 @@ input {
 .row.end { justify-content: flex-end; }
 .foot { margin: 16px 0 0; font-size: 12px; color: var(--muted); }
 
+/* Online play */
+.online-cta {
+  margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.online-cta h2 { font-size: 20px; color: var(--parchment); }
+.online-cta p { margin: 2px 0 0; color: var(--muted); font-size: 13px; max-width: 34ch; }
+.room-code { font: 600 18px var(--sans); letter-spacing: .12em; color: var(--amber); }
+.invite { margin-bottom: 14px; }
+.invite .lede { margin: 0 0 8px; }
+.link-row { flex-wrap: nowrap; }
+.link-row input { flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--muted); }
+.lobby-list { margin: 0 0 14px; }
+.lobby-list li { grid-template-columns: 30px 1fr auto; min-height: 44px; }
+.lobby-chip { background: var(--brass); }
+.lobby-name { font-family: var(--serif); font-size: 19px; font-weight: 600; }
+.lobby-name small, .players .pname small.you, .players .pname small.away {
+  font-family: var(--sans); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; margin-left: 8px; color: var(--brass);
+}
+.lobby-name small.away, .players .pname small.away { color: #d9776b; }
+.players .pname small.you { color: var(--glow); }
+.lobby-status { color: var(--muted); margin: 0 0 14px; min-height: 1.4em; }
+.net-status { margin: 4px 0 0; font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.net-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #6fbf73; flex: 0 0 auto; }
+.net-status.reconnecting::before, .net-status.connecting::before { background: var(--amber); animation: blink 1s ease-in-out infinite; }
+.net-status.reconnecting { color: var(--amber); }
+@keyframes blink { 50% { opacity: .3; } }
+@media (max-width: 520px) { .link-row { flex-wrap: wrap; } .link-row input { flex-basis: 100%; } }
+
 .pass-card { text-align: center; display: grid; justify-items: center; gap: 10px; max-width: 600px; }
 .pass-name { font-family: var(--serif); font-size: clamp(48px, 11vw, 96px); font-weight: 700; line-height: 1; color: var(--parchment); }
 .pass-reason { margin: 0; font-size: 16px; color: var(--ink); }

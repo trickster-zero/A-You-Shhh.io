@@ -4,6 +4,8 @@ import * as R from './rules.js';
 import { A } from './actions.js';
 import { hexCorners, seaHexes } from './board.js';
 import * as FX from './animate.js';
+import { viewFor } from './view.js';
+import * as NET from './net.js';
 
 const S = 56;                       // pixels per hex unit
 const SVGNS = 'http://www.w3.org/2000/svg';
@@ -65,9 +67,21 @@ const app = {
   busy: false,         // true while the animation queue plays
   display: null,       // panel numbers shown during animations; they catch up as each effect lands
   logRendered: 0,
+  net: null,           // online play: { role, code, seat, send, leave, online }
+  awaiting: false,     // a guest's move is on its way to the host
+  inbox: [],           // views that arrived while animations were playing
   view: { minX: 0, minY: 0 }
 };
 const resLabel = r => app.config.terrains[r]?.label ?? r;
+/* Online and same-device play share one UI. Online, app.game is this seat's view and carries its own legal moves. */
+const online = () => !!app.net;
+const legalNow = () => app.game.legal ?? legalActions(app.game);
+const actorNow = () => ('actor' in app.game ? app.game.actor : actorOf(app.game));
+const mySeat = () => (online() ? app.net.seat : app.viewer);
+const iCanAct = () => (online() ? app.game.phase !== 'over' && legalNow().length > 0 : app.viewer !== null && app.viewer === actorOf(app.game));
+const cardCount = pl => pl.handCount ?? R.handSize(pl.hand);
+const devCount = pl => pl.cardCount ?? pl.cards.length;
+const locked = () => app.busy || app.awaiting;
 const nameOf = p => app.game.players[p].name;
 const colorOf = p => app.config.colors[p].hex;
 const letterOf = p => app.config.colors[p].letter;
@@ -104,12 +118,16 @@ async function init() {
 
   if (params.has('test')) return runTestPage();
 
+  if (params.get('join')) return openJoin(NET.normalizeCode(params.get('join')));
+  if (params.get('host')) return openHost(NET.normalizeCode(params.get('host')));
   const names = params.get('names')?.split(',').map(x => x.trim()).filter(Boolean);
   if (names?.length) return start(params.get('seed') || 'frontier', names, { ready: params.has('ready') });
   showStart();
 }
 
 function showStart() {
+  if (online()) leaveOnline();
+  $('lobby').hidden = true;
   $('app').hidden = true;
   $('start').hidden = false;
   const list = $('name-list');
@@ -132,6 +150,7 @@ function showStart() {
     const names = [...list.querySelectorAll('input')].map(i => i.value.trim()).filter(Boolean);
     start($('seed').value.trim() || 'frontier', names);
   };
+  $('host-online').onclick = () => openHost(null, list.querySelector('input')?.value.trim());
   list.querySelector('input')?.focus();
 }
 
@@ -151,6 +170,7 @@ function resume(saved) {
 }
 function enterGame() {
   $('start').hidden = true;
+  $('lobby').hidden = true;
   $('app').hidden = false;
   buildBoard();
   update();
@@ -158,6 +178,7 @@ function enterGame() {
 
 /* ---------- saving (per browser; the engine needs only seed, names and actions) ---------- */
 function save() {
+  if (online()) return;
   try {
     if (app.game.phase === 'over') localStorage.removeItem(SAVE_KEY);
     else localStorage.setItem(SAVE_KEY, JSON.stringify({ seed: app.game.seed, names: app.names, history: app.game.history }));
@@ -168,7 +189,15 @@ function clearSave() { try { localStorage.removeItem(SAVE_KEY); } catch { /* ign
 
 /* ---------- acting ---------- */
 function act(action) {
-  if (app.busy) return false;
+  if (locked()) return false;
+  if (online()) {   // the host applies it; the new view comes back through receiveView()
+    app.mode = null;
+    app.awaiting = true;
+    render();
+    const sent = app.net.send(action);
+    if (!sent) { app.awaiting = false; render(); }
+    return sent;
+  }
   const prev = app.game;
   try { app.game = applyAction(prev, action); }
   catch (err) { toast(err.message); return false; }
@@ -330,7 +359,7 @@ function pieceKeys(g) {
 }
 function targets() {
   const g = app.game;
-  const legal = legalActions(g);
+  const legal = legalNow();
   const t = { hexes: new Set(), vertices: new Set(), edges: new Set(), legal };
   for (const a of legal) {
     if (a.type === 'moveRobber') t.hexes.add(a.hex);
@@ -349,7 +378,7 @@ const pendingClass = key => (!app.seen.has(key) && app.busy && motionOn() ? 'fx-
 
 function renderBoard(t) {
   const g = app.game, B = g.board;
-  const hidden = app.viewer !== actorOf(g);
+  const hidden = !iCanAct();
   // Pieces
   const roads = $('roads'), builds = $('buildings');
   roads.replaceChildren(...Object.entries(g.roads).map(([eid, p]) => {
@@ -450,7 +479,7 @@ function arrowNav(ev) {
 /* ---------- board clicks ---------- */
 function clickVertex(v) {
   const g = app.game;
-  if (app.busy || app.viewer !== actorOf(g)) return;
+  if (locked() || !iCanAct()) return;
   const a = targets().legal.find(x => x.vertex === v && (
     (g.phase === 'setup' && x.type === 'placeSettlement') ||
     (app.mode === 'settlement' && x.type === 'buildSettlement') ||
@@ -459,7 +488,7 @@ function clickVertex(v) {
 }
 function clickEdge(e) {
   const g = app.game;
-  if (app.busy || app.viewer !== actorOf(g)) return;
+  if (locked() || !iCanAct()) return;
   const a = targets().legal.find(x => x.edge === e && (
     (g.phase === 'setup' && x.type === 'placeRoad') ||
     (g.phase === 'charter' && x.type === 'buildRoad') ||
@@ -468,15 +497,15 @@ function clickEdge(e) {
 }
 function clickHex(hexId) {
   const g = app.game;
-  if (app.busy || app.viewer !== actorOf(g) || g.phase !== 'robber') return;
-  const options = legalActions(g).filter(a => a.type === 'moveRobber' && a.hex === hexId);
+  if (locked() || !iCanAct() || g.phase !== 'robber') return;
+  const options = legalNow().filter(a => a.type === 'moveRobber' && a.hex === hexId);
   if (!options.length) return;
   if (options.length === 1) { act(options[0]); return; }
   dialog({
     title: 'Take a card from',
     body: [h('p', {}, 'Choose a player beside this hex. You take one of their cards at random.'),
       h('div', { class: 'choices' }, options.map(o => h('button', { class: 'choice', type: 'button', onclick: () => { closeDialog(); act(o); } },
-        chip(o.victim), nameOf(o.victim), h('small', {}, plural(R.handSize(g.players[o.victim].hand), 'card')))))],
+        chip(o.victim), nameOf(o.victim), h('small', {}, plural(cardCount(g.players[o.victim]), 'card')))))],
     actions: [{ label: 'Choose another hex', onClick: closeDialog }]
   });
 }
@@ -484,8 +513,9 @@ function clickHex(hexId) {
 /* ---------- panel ---------- */
 function update() {
   const g = app.game;
+  if (g.phase === 'over') { if (!online()) app.viewer = null; render(); showGameOver(); return; }
+  if (online()) { render(); openDiscardIfNeeded(); return; }
   const actor = actorOf(g);
-  if (g.phase === 'over') { app.viewer = null; render(); showGameOver(); return; }
   if (actor !== app.viewer) { render(); showPass(actor); return; }
   render();
 }
@@ -498,7 +528,22 @@ function render() {
   renderPanel(t);
 }
 
+function waitingText(g, who) {
+  const n = nameOf(who);
+  switch (g.phase) {
+    case 'setup': return `Waiting for ${n} to place a ${g.setup.step}.`;
+    case 'roll': return `Waiting for ${n} to roll.`;
+    case 'discard': return `Waiting for ${Object.keys(g.pending.discards).map(i => nameOf(+i)).join(' and ')} to discard.`;
+    case 'robber': return `Waiting for ${n} to move the robber.`;
+    case 'charter': return `Waiting for ${n} to build charter roads.`;
+    case 'trade': return g.trade.from === mySeat() ? `Waiting for ${nameOf(g.trade.to)} to answer your offer.` : `${nameOf(g.trade.from)} has offered ${nameOf(g.trade.to)} a trade.`;
+    case 'main': return `Waiting for ${n} to finish their turn.`;
+    default: return '';
+  }
+}
+
 function prompt(g, actor) {
+  if (online() && !iCanAct() && g.phase !== 'over') return waitingText(g, actor);
   const p = g.players[actor]?.name;
   switch (g.phase) {
     case 'setup': {
@@ -522,12 +567,14 @@ function prompt(g, actor) {
 
 function renderPanel(t) {
   const g = app.game;
-  const actor = actorOf(g);
-  const me = app.viewer;
-  const shown = me !== null && me === actor;
+  const actor = actorNow();
+  const me = mySeat();
+  const shown = online() ? me !== null : me !== null && me === actor;
   $('panel').style.setProperty('--turn-color', colorOf(g.current));
   const d = app.display || displayFrom(g);
-  $('turn-info').textContent = g.phase === 'setup' ? `Setup · seed ${g.seed}` : `Turn ${g.turn} · seed ${g.seed}`;
+  const where = online() ? `room ${app.net.code}` : `seed ${g.seed}`;
+  $('turn-info').textContent = g.phase === 'setup' ? `Setup · ${where}` : `Turn ${g.turn} · ${where}`;
+  renderNetStatus();
 
   // Current
   const who = actor ?? g.current;
@@ -541,10 +588,11 @@ function renderPanel(t) {
     const pub = R.publicPoints(g, i), hid = R.hiddenPoints(g, i);
     const awards = Object.keys(g.config.awards).filter(k => g.awards[k]?.player === i);
     const showHidden = shown && i === me && hid > 0;
-    return h('li', { class: i === g.current ? 'turn' : '', 'data-player': i, 'aria-label': `${pl.name}: ${pub} victory points${showHidden ? ` plus ${hid} hidden` : ''}, ${R.handSize(pl.hand)} resource cards, ${pl.cards.length} development cards${awards.length ? `, holds ${awards.map(k => g.config.awards[k].label).join(' and ')}` : ''}${i === g.current ? ', taking this turn' : ''}` },
+    return h('li', { class: i === g.current ? 'turn' : '', 'data-player': i, 'aria-label': `${pl.name}: ${pub} victory points${showHidden ? ` plus ${hid} hidden` : ''}, ${cardCount(pl)} resource cards, ${devCount(pl)} development cards${awards.length ? `, holds ${awards.map(k => g.config.awards[k].label).join(' and ')}` : ''}${i === g.current ? ', taking this turn' : ''}` },
       chip(i),
       h('div', {},
-        h('div', { class: 'pname' }, pl.name, i === g.current ? h('small', {}, 'turn') : null),
+        h('div', { class: 'pname' }, pl.name, i === g.current ? h('small', {}, 'turn') : null, online() && i === me ? h('small', { class: 'you' }, 'you') : null,
+          online() && app.net.online?.[i] === false ? h('small', { class: 'away' }, 'offline') : null),
         h('div', { class: 'meta' }, h('span', { 'data-count': i }, plural(d.cards[i], 'card')), ' · ', h('span', { 'data-dev': i }, `${d.dev[i]} dev`), ` · ${plural(pl.played.privateer, 'privateer')}`,
           awards.map(k => h('span', { class: 'award', title: g.config.awards[k].label }, g.config.awards[k].label)))),
       h('div', { class: 'vp' }, h('span', { 'data-vp': i }, String(d.vp[i] + (showHidden ? hid : 0))), h('small', {}, showHidden ? `VP (${hid} hidden)` : 'VP')));
@@ -567,7 +615,7 @@ function renderPanel(t) {
     return h('div', { class: 'card-row' },
       h('div', {}, h('span', { class: 'cname' }, `${def.label}${list.length > 1 ? ` ×${list.length}` : ''}`), h('span', { class: 'ctext' }, def.text)),
       type === 'monument' ? h('span', { class: 'meta', style: 'font-size:11px;color:var(--brass)' }, `+${list.length} VP`)
-        : h('button', { class: 'btn', type: 'button', disabled: !can || app.busy, title: fresh ? 'Bought this turn: play it from your next turn.' : g.cardPlayed ? 'One card per turn.' : '', onclick: () => playCard(type) }, 'Play'));
+        : h('button', { class: 'btn', type: 'button', disabled: !can || locked(), title: fresh ? 'Bought this turn: play it from your next turn.' : g.cardPlayed ? 'One card per turn.' : '', onclick: () => playCard(type) }, 'Play'));
   }));
 
   // Dice
@@ -578,7 +626,7 @@ function renderPanel(t) {
   $('dice-total').replaceChildren(...(g.dice ? [String(g.dice[0] + g.dice[1]), h('small', {}, g.dice[0] + g.dice[1] === 7 ? 'The robber moves' : 'rolled')] : [h('small', {}, g.phase === 'setup' ? 'Setup' : 'Not rolled')]));
 
   // Actions
-  $('actions').replaceChildren(...(shown ? actionButtons(g, me, t) : [h('p', { class: 'hint' }, 'Waiting for the next player.')]));
+  $('actions').replaceChildren(...(shown && iCanAct() ? actionButtons(g, me, t) : [h('p', { class: 'hint' }, online() ? waitingText(g, actor ?? g.current) : 'Waiting for the next player.')]));
 
   // Log
   renderLog(g);
@@ -598,7 +646,7 @@ function actionButtons(g, me, t) {
   const L = t.legal;
   const has = type => L.some(a => a.type === type);
   const btn = (label, onClick, { primary = false, disabled = false, wide = false, cost = null, on = false, title = '' } = {}) =>
-    h('button', { class: `btn${primary ? ' primary' : ''}${wide ? ' wide' : ''}${on ? ' on' : ''}`, type: 'button', disabled: disabled || app.busy, title: title || null, 'aria-pressed': on ? 'true' : null, onclick: onClick },
+    h('button', { class: `btn${primary ? ' primary' : ''}${wide ? ' wide' : ''}${on ? ' on' : ''}`, type: 'button', disabled: disabled || locked(), title: title || null, 'aria-pressed': on ? 'true' : null, onclick: onClick },
       label, cost ? h('span', { class: 'cost' }, cost) : null);
   const cost = k => R.costLabel(g, g.config.costs[k]);
   switch (g.phase) {
@@ -618,7 +666,7 @@ function actionButtons(g, me, t) {
         { disabled: !has(type) && app.mode !== k, cost: cost(k), on: app.mode === k });
       return [
         modeBtn('road', 'buildRoad'), modeBtn('settlement', 'buildSettlement'), modeBtn('city', 'buildCity'),
-        btn('Buy a card', () => act(A.buyCard(me)), { disabled: !has('buyCard'), cost: `${cost('card')} · ${g.deck.length} left` }),
+        btn('Buy a card', () => act(A.buyCard(me)), { disabled: !has('buyCard'), cost: `${cost('card')} · ${g.deckCount ?? g.deck.length} left` }),
         btn('Trade with the bank', () => bankDialog(), { disabled: !has('maritimeTrade'), cost: rateSummary(g, me) }),
         btn('Offer a trade', () => offerDialog(), { disabled: !has('proposeTrade'), cost: 'to another player' }),
         btn('End turn', () => act(A.endTurn(me)), { primary: true, wide: true })
@@ -638,7 +686,7 @@ function focusFirstTarget() {
 
 /* ---------- cards ---------- */
 function playCard(type) {
-  const g = app.game, me = app.viewer;
+  const g = app.game, me = mySeat();
   if (type === 'windfall') {
     return stepperDialog({ title: 'Windfall', text: 'Take any 2 resources from the bank.', total: 2, max: () => 2,
       onOk: picks => act(A.playCard(me, 'windfall', { resources: Object.entries(picks).flatMap(([r, n]) => Array(n).fill(r)) })) });
@@ -709,13 +757,13 @@ function stepperDialog({ title, text, total, max, onOk, cancellable = true, sub 
 }
 
 function discardDialog() {
-  const g = app.game, me = app.viewer, need = g.pending.discards[me], hand = g.players[me].hand;
+  const g = app.game, me = mySeat(), need = g.pending.discards[me], hand = g.players[me].hand;
   stepperDialog({ title: `Discard ${need} cards`, text: `You hold ${R.handSize(hand)} cards. Choose ${need} to give up.`, total: need, cancellable: false,
     max: r => hand[r], sub: r => `of ${hand[r]}`, onOk: cards => act(A.discard(me, cards)) });
 }
 
 function bankDialog() {
-  const g = app.game, me = app.viewer, hand = g.players[me].hand;
+  const g = app.game, me = mySeat(), hand = g.players[me].hand;
   let give = null, get = null;
   const okBtn = () => $('dlg-ok');
   const giveRow = h('div', { class: 'choices', role: 'group', 'aria-label': 'Give' });
@@ -735,14 +783,14 @@ function bankDialog() {
 }
 
 function offerDialog() {
-  const g = app.game, me = app.viewer, hand = g.players[me].hand;
+  const g = app.game, me = mySeat(), hand = g.players[me].hand;
   let to = null;
   const give = R.emptyHand(g.config.resources), get = R.emptyHand(g.config.resources);
   const valid = () => to !== null && R.handSize(give) > 0 && R.handSize(get) > 0;
   const refresh = () => { const b = $('dlg-ok'); if (b) b.disabled = !valid(); };
   const who = h('div', { class: 'choices', role: 'group', 'aria-label': 'Trade with' });
   const drawWho = () => who.replaceChildren(...g.players.filter(p => p.id !== me).map(p =>
-    h('button', { class: 'choice', type: 'button', 'aria-pressed': String(to === p.id), onclick: () => { to = p.id; drawWho(); refresh(); } }, chip(p.id), p.name, h('small', {}, plural(R.handSize(p.hand), 'card')))));
+    h('button', { class: 'choice', type: 'button', 'aria-pressed': String(to === p.id), onclick: () => { to = p.id; drawWho(); refresh(); } }, chip(p.id), p.name, h('small', {}, plural(cardCount(p), 'card')))));
   drawWho();
   syncers = [];
   const giveSteps = steppers(give, r => hand[r], refresh, r => `of ${hand[r]}`);
@@ -787,15 +835,235 @@ function showPass(p) {
 
 function showGameOver() {
   const g = app.game;
-  clearSave();
+  if (online()) clearRoom(app.net.code); else clearSave();
   const rows = g.players.map((p, i) => ({ i, pub: R.publicPoints(g, i), hid: R.hiddenPoints(g, i) })).sort((a, b) => (b.pub + b.hid) - (a.pub + a.hid));
   dialog({
     title: `${nameOf(g.winner)} wins`,
     cancellable: false,
     body: [h('p', {}, g.log.at(-1)),
       h('ol', { class: 'standings' }, rows.map(r => h('li', {}, chip(r.i), nameOf(r.i), h('b', {}, `${r.pub + r.hid} VP${r.hid ? ` (${r.hid} from Monuments)` : ''}`))))],
-    actions: [{ label: 'View the board', onClick: closeDialog }, { label: 'New game', primary: true, onClick: () => { closeDialog(); FX.removeBanner(); showStart(); } }]
+    actions: [{ label: 'View the board', onClick: closeDialog }, { label: 'New game', primary: true, onClick: () => { closeDialog(); FX.removeBanner(); leaveOnline(); showStart(); } }]
   });
+}
+
+/* ---------- online play ---------- */
+const ROOM_KEY = code => `islands.room.${code}`;
+const JOIN_KEY = code => `islands.join.${code}`;
+const store = {
+  get: k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* play on without saving */ } },
+  del: k => { try { localStorage.removeItem(k); } catch { /* ignore */ } }
+};
+const clearRoom = code => store.del(ROOM_KEY(code));
+
+/** Keeps ?peer= and ?theme= so a local test server and the chosen theme carry over. */
+function pageUrl(extra) {
+  const q = new URLSearchParams();
+  for (const k of ['peer', 'theme']) if (params.get(k)) q.set(k, params.get(k));
+  for (const [k, v] of Object.entries(extra)) q.set(k, v);
+  return `${location.origin}${location.pathname}?${q}`;
+}
+const inviteLink = code => pageUrl({ join: code });
+
+function lobbyScreen({ eyebrow, title, askName, nameValue = '', goLabel, onGo }) {
+  $('start').hidden = true; $('app').hidden = true; $('lobby').hidden = false;
+  $('lobby-eyebrow').textContent = eyebrow;
+  $('lobby-title').textContent = title;
+  $('lobby-error').hidden = true;
+  $('lobby-name-form').hidden = !askName;
+  $('lobby-room').hidden = askName;
+  if (askName) {
+    $('lobby-name').value = nameValue;
+    $('lobby-go').textContent = goLabel;
+    $('lobby-go').disabled = false;
+    $('lobby-name-form').onsubmit = ev => { ev.preventDefault(); const n = $('lobby-name').value.trim(); if (n) onGo(n); };
+    requestAnimationFrame(() => $('lobby-name').focus());
+  }
+  $('lobby-back').onclick = () => { leaveOnline(); location.href = pageUrl({}); };
+}
+function lobbyError(message) {
+  $('lobby').hidden = false; $('app').hidden = true;
+  $('lobby-name-form').hidden = true; $('lobby-room').hidden = true;
+  $('lobby-error').hidden = false;
+  $('lobby-error-text').textContent = message;
+  $('lobby-go').disabled = false;
+}
+function lobbyBusy(text) { $('lobby-go').disabled = true; $('lobby-go').textContent = text; }
+
+function renderLobby(lobby) {
+  if (!app.net || app.game) return;
+  const isHost = app.net.role === 'host';
+  $('lobby-name-form').hidden = true;
+  $('lobby-room').hidden = false;
+  $('lobby-code').textContent = lobby.code;
+  $('lobby-link').value = inviteLink(lobby.code);
+  $('lobby-invite').hidden = false;
+  const min = app.config.players.min, max = app.config.players.max, n = lobby.players.length;
+  $('lobby-list').replaceChildren(...lobby.players.map((pl, i) => h('li', {},
+    h('span', { class: 'chip big lobby-chip', 'aria-hidden': 'true' }, pl.name[0]?.toUpperCase() || '?'),
+    h('span', { class: 'lobby-name' }, pl.name, pl.isHost ? h('small', {}, 'host') : null, !pl.connected ? h('small', { class: 'away' }, 'offline') : null,
+      app.net.role === 'guest' && pl.name === app.net.name ? h('small', { class: 'you' }, 'you') : null),
+    isHost && !pl.isHost ? h('button', { class: 'btn ghost', type: 'button', onclick: () => app.net.host.remove(app.net.host.members[i].token) }, 'Remove') : null)));
+  $('lobby-seed-field').hidden = !isHost;
+  $('lobby-start').hidden = !isHost;
+  $('lobby-start').disabled = n < min;
+  $('lobby-status').textContent = isHost
+    ? (n < min ? `Waiting for players: ${n} of at least ${min}. Send your friends the link.` : `${n} of up to ${max} players. Seats are shuffled when the game starts.`)
+    : `Waiting for ${lobby.players.find(p => p.isHost)?.name ?? 'the host'} to start the game. Seats are shuffled at the start.`;
+}
+
+function wireInvite() {
+  $('lobby-copy').onclick = async () => {
+    const link = $('lobby-link').value;
+    try { await navigator.clipboard.writeText(link); toast('Invite link copied.'); }
+    catch { $('lobby-link').select(); toast('Select the link and copy it.'); }
+  };
+  $('lobby-share').hidden = !navigator.share;
+  $('lobby-share').onclick = () => navigator.share?.({ title: 'The Frontier Archipelago', text: 'Join my island game', url: $('lobby-link').value }).catch(() => {});
+}
+
+async function peerLib() {
+  try { return await NET.loadPeerJS(); }
+  catch (err) { lobbyError(err.message); return null; }
+}
+
+/** Host a room: a fresh one (code null) or the one in ?host= (after a reload). */
+async function openHost(code, suggestedName = '') {
+  const saved = code ? store.get(ROOM_KEY(code)) : null;
+  const begin = async name => {
+    lobbyBusy('Opening room…');
+    const Peer = await peerLib();
+    if (!Peer) return;
+    let room = code || NET.makeCode(), transport;
+    for (let tries = 0; ; tries++) {
+      transport = NET.peerHost(Peer, room, NET.peerOptions(location.search));
+      try { await transport.ready; break; }
+      catch (err) {
+        transport.destroy();
+        if (err.code === 'taken' && !code && tries < 3) { room = NET.makeCode(); continue; }
+        return lobbyError(err.message);
+      }
+    }
+    const hooks = {
+      onLobby: lobby => renderLobby(lobby),
+      onState: (view, flags) => { app.net.seat = host.hostSeat; receiveView(view, flags); },
+      onPresence: flags => { if (app.net) app.net.online = flags; if (app.game && !$('app').hidden) render(); },
+      onError: msg => { app.awaiting = false; if (app.game) render(); toast(msg); },
+      save: snap => store.set(ROOM_KEY(room), snap)
+    };
+    const opts = { config: app.config, code: room, hostName: name, transport, timers: NET.browserTimers, hooks };
+    const host = saved ? NET.Host.resume(opts, saved) : new NET.Host(opts);
+    host.hooks = hooks;
+    app.net = { role: 'host', code: room, host, name, seat: null, online: [], status: 'connected',
+      send: a => host.act(a), leave: () => { host.close(); setTimeout(() => transport.destroy(), 700); } };
+    history.replaceState(null, '', pageUrl({ host: room }));
+    wireInvite();
+    $('lobby-start').onclick = () => {
+      try {
+        const seed = $('lobby-seed').value.trim() || NET.makeCode(Math.random, 12);
+        const order = host.start(seed);
+        toast(`Seats were shuffled: ${order.join(', ')}.`);
+      } catch (err) { toast(err.message); }
+    };
+    if (host.started) {   // the host reloaded mid-game
+      app.net.seat = host.hostSeat;
+      const view = viewFor(host.full, host.hostSeat);
+      view.events = [];
+      receiveView(view, host.online());
+    } else host.announce();
+  };
+  if (saved) {
+    lobbyScreen({ eyebrow: 'Online game', title: `Room ${code}`, askName: false });
+    return begin(saved.members.find(m => m.isHost).name);
+  }
+  lobbyScreen({ eyebrow: 'Online game', title: 'Host an online game', askName: true, nameValue: suggestedName, goLabel: 'Create room', onGo: begin });
+}
+
+/** Join a room from an invite link. A saved token puts a returning player back in their seat. */
+async function openJoin(code) {
+  const saved = store.get(JOIN_KEY(code));
+  const begin = async name => {
+    lobbyBusy('Joining…');
+    const Peer = await peerLib();
+    if (!Peer) return;
+    const transport = NET.peerGuest(Peer, code, NET.peerOptions(location.search));
+    const guest = new NET.Guest({ transport, name, token: saved?.token ?? null, timers: NET.browserTimers, hooks: {
+      onWelcome: msg => { app.net.name = msg.name; store.set(JOIN_KEY(code), { token: msg.token, name: msg.name }); },
+      onLobby: lobby => renderLobby(lobby),
+      onState: (view, flags) => { app.net.seat = view.viewer; receiveView(view, flags); },
+      onPresence: flags => { if (app.net) app.net.online = flags; if (app.game && !$('app').hidden) render(); },
+      onError: (msg, codeName) => {
+        app.awaiting = false;
+        if (['started', 'full', 'version', 'name'].includes(codeName)) { if (codeName !== 'name') store.del(JOIN_KEY(code)); return lobbyError(msg); }
+        if (app.game) render();
+        toast(msg);
+      },
+      onKicked: msg => { store.del(JOIN_KEY(code)); lobbyError(msg); },
+      onStatus: status => {
+        if (!app.net) return;
+        app.net.status = status;
+        if (status === 'reconnecting' && !app.game) $('lobby-status').textContent = 'Looking for the host… (they need to keep their game open)';
+        renderNetStatus();
+      }
+    } });
+    app.net = { role: 'guest', code, guest, name, seat: null, online: [], status: 'connecting',
+      send: a => guest.act(a), leave: () => { guest.leave(); setTimeout(() => transport.destroy(), 300); } };
+    wireInvite();
+    $('lobby-room').hidden = false; $('lobby-name-form').hidden = true;
+    $('lobby-invite').hidden = true; $('lobby-list').replaceChildren(); $('lobby-seed-field').hidden = true; $('lobby-start').hidden = true;
+    $('lobby-status').textContent = 'Connecting to the host…';
+    guest.connect();
+  };
+  if (saved?.token) { lobbyScreen({ eyebrow: 'Online game', title: `Room ${code}`, askName: false }); return begin(saved.name); }
+  lobbyScreen({ eyebrow: 'You are invited', title: `Join room ${code}`, askName: true, goLabel: 'Join game', onGo: begin });
+}
+
+/** A new view from the host. The first one starts the game screen. */
+function receiveView(view, flags) {
+  if (!app.net) return;
+  if (flags) app.net.online = flags;
+  app.awaiting = false;
+  if (!app.game) {
+    app.game = view;
+    app.names = view.players.map(p => p.name);
+    app.mode = null; app.lastDice = JSON.stringify(view.dice); app.logRendered = 0;
+    app.seen = new Set(pieceKeys(view));
+    FX.removeBanner();
+    enterGame();
+    return;
+  }
+  if (app.busy) { app.inbox.push(view); return; }
+  const prev = app.game;
+  app.game = view;
+  present(prev, view);
+}
+
+function openDiscardIfNeeded() {
+  const need = legalNow().find(a => a.type === 'discard');
+  if (need && $('modal').hidden && !locked()) discardDialog();
+}
+
+function renderNetStatus() {
+  const el = $('net-status');
+  if (!online()) { el.hidden = true; return; }
+  el.hidden = false;
+  const flags = app.net.online || [];
+  const connected = flags.filter(Boolean).length;
+  const status = app.net.role === 'host' ? 'connected' : app.net.status;
+  el.className = `net-status ${status}`;
+  el.textContent = status === 'reconnecting' ? 'Reconnecting to the host…'
+    : status === 'connecting' ? 'Connecting…'
+      : `${app.net.role === 'host' ? 'Hosting' : 'Online'} · ${connected} of ${flags.length} connected${app.net.role === 'host' ? ' · keep this tab open' : ''}`;
+}
+
+function leaveOnline() {
+  if (!app.net) return;
+  try { app.net.leave(); } catch { /* already gone */ }
+  if (app.net.role === 'guest') store.del(JOIN_KEY(app.net.code));
+  app.net = null;
+  app.game = null;
+  app.inbox = [];
+  app.awaiting = false;
 }
 
 /* ---------- log ---------- */
@@ -830,7 +1098,7 @@ function ghostHandlers(el, where) {
   el.addEventListener('blur', hideGhost);
 }
 function showGhost({ kind, x, y, ang }) {
-  const who = actorOf(app.game);
+  const who = online() ? app.net.seat : actorOf(app.game);
   if (who == null) return;
   const size = PIECE[kind], color = colorOf(who);
   const body = have[`piece-${kind}`]
@@ -844,11 +1112,11 @@ function hideGhost() { $('ghost')?.replaceChildren(); }
 /* ---------- animation and feedback ---------- */
 const vpShown = (g, i) => R.publicPoints(g, i);
 function displayFrom(g) {
-  const me = app.viewer;
+  const me = mySeat();
   return {
     viewer: me,
-    cards: g.players.map(pl => R.handSize(pl.hand)),
-    dev: g.players.map(pl => pl.cards.length),
+    cards: g.players.map(cardCount),
+    dev: g.players.map(devCount),
     vp: g.players.map((_, i) => vpShown(g, i)),
     hand: me != null ? { ...g.players[me].hand } : null
   };
@@ -857,7 +1125,7 @@ const sumCards = c => Object.values(c || {}).reduce((a, b) => a + b, 0);
 const rowEl = p => document.querySelector(`#players li[data-player="${p}"]`);
 const countEl = p => document.querySelector(`[data-count="${p}"]`);
 const tileEl = r => document.querySelector(`[data-tile="${r}"]`);
-const handVisible = p => app.viewer === p && actorOf(app.game) === p;
+const handVisible = p => (online() ? p === app.net.seat : app.viewer === p && actorOf(app.game) === p);
 const iconSrc = r => (have[`icon-${r}`] ? `images/icon-${r}.png` : null);
 
 /** Move panel numbers toward the final state. `bump` pulses what changed. */
@@ -898,7 +1166,7 @@ function settle({ event: ev }) {
     case 'production': for (const po of ev.payouts) shift(po.player, po.amount, { ...opt, hand: { [po.resource]: po.amount } }); break;
     case 'card_gained': shift(ev.player, sumCards(ev.cards), { ...opt, hand: ev.cards }); break;
     case 'card_lost': shift(ev.player, -sumCards(ev.cards), { ...opt, hand: neg(ev.cards) }); break;
-    case 'steal': shift(ev.victim, -1, { ...opt, hand: { [ev.resource]: -1 } }); shift(ev.player, 1, { ...opt, hand: { [ev.resource]: 1 } }); break;
+    case 'steal': shift(ev.victim, -1, { ...opt, hand: ev.resource ? { [ev.resource]: -1 } : null }); shift(ev.player, 1, { ...opt, hand: ev.resource ? { [ev.resource]: 1 } : null }); break;
     case 'trade':
       shift(ev.from, sumCards(ev.get) - sumCards(ev.give), { ...opt, hand: addC(neg(ev.give), ev.get) });
       if (ev.to !== 'bank') shift(ev.to, sumCards(ev.give) - sumCards(ev.get), { ...opt, hand: addC(neg(ev.get), ev.give) });
@@ -969,8 +1237,8 @@ async function run(item) {
     case 'steal': {
       const from = landingRect(ev.victim), to = landingRect(ev.player);
       const land = () => {
-        shift(ev.victim, -1, { hand: { [ev.resource]: -1 } });
-        shift(ev.player, 1, { hand: { [ev.resource]: 1 } });
+        shift(ev.victim, -1, { hand: ev.resource ? { [ev.resource]: -1 } : null });
+        shift(ev.player, 1, { hand: ev.resource ? { [ev.resource]: 1 } : null });
         return Promise.all([from && FX.floatText(from, '−1', colorOf(ev.victim)), to && FX.floatText(to, '+1', colorOf(ev.player))]);
       };
       if (!from || !to) return land();
@@ -1051,13 +1319,14 @@ function present(prev, next) {
     app.display = null;
     $('robber-body')?.classList.remove('fx-pending');
     update();
+    if (app.inbox.length) receiveView(app.inbox.shift());
   });
 }
 
 /* ---------- test page ---------- */
 async function runTestPage() {
   $('tests').hidden = false;
-  const { runTests, layoutTest, runEventTests, runQueueTests } = await import('./tests.js');
+  const { runTests, layoutTest, runEventTests, runQueueTests, runViewTests, runNetTests } = await import('./tests.js');
   const list = $('test-list');
   const show = r => list.append(h('li', { class: r.pass ? 'pass' : 'fail' }, h('span', { class: 'tag' }, r.pass ? 'PASS' : 'FAIL'), h('b', {}, r.name), h('p', {}, r.details)));
   const results = runTests(app.config);
@@ -1066,7 +1335,7 @@ async function runTestPage() {
   const layout = await layoutTest();
   show(layout);
   results.push(layout);
-  const more = [...runEventTests(app.config), ...(await runQueueTests(app.config))];
+  const more = [...runEventTests(app.config), ...(await runQueueTests(app.config)), runViewTests(app.config), await runNetTests(app.config)];
   more.forEach(show);
   results.push(...more);
   const passed = results.filter(r => r.pass).length;

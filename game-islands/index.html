@@ -24,6 +24,7 @@
         <div>
           <h1>The Frontier Archipelago</h1>
           <p class="turn-info" id="turn-info"></p>
+          <p class="net-status" id="net-status" role="status" hidden></p>
         </div>
         <button type="button" class="btn ghost theme-toggle">Day</button>
       </header>
@@ -70,10 +71,54 @@
         </label>
         <div class="row end">
           <button type="button" class="btn ghost" id="resume" hidden>Resume saved game</button>
-          <button type="submit" class="btn primary">Start</button>
+          <button type="submit" class="btn primary">Play on one device</button>
         </div>
       </form>
+      <div class="online-cta">
+        <div>
+          <h2>Play with friends online</h2>
+          <p>Host a room and send the link. Everyone plays on their own phone or computer.</p>
+        </div>
+        <button type="button" class="btn" id="host-online">Host an online game</button>
+      </div>
       <p class="foot"><a href="?test">Run the tests</a> · <button type="button" class="btn ghost theme-toggle">Day</button></p>
+    </div>
+  </section>
+
+  <!-- Online lobby -->
+  <section class="screen start" id="lobby" aria-labelledby="lobby-title" hidden>
+    <div class="start-card">
+      <p class="eyebrow" id="lobby-eyebrow">Online game</p>
+      <h1 id="lobby-title">Online game</h1>
+      <form id="lobby-name-form">
+        <label class="field">
+          <span>Your name</span>
+          <input id="lobby-name" maxlength="18" autocomplete="nickname" required>
+        </label>
+        <div class="row end"><button type="submit" class="btn primary" id="lobby-go">Continue</button></div>
+      </form>
+      <div id="lobby-room" hidden>
+        <div class="invite" id="lobby-invite">
+          <p class="lede">Room <b class="room-code" id="lobby-code"></b>. Send this link to your friends:</p>
+          <div class="row link-row">
+            <input id="lobby-link" readonly aria-label="Invite link">
+            <button type="button" class="btn" id="lobby-copy">Copy link</button>
+            <button type="button" class="btn" id="lobby-share" hidden>Share</button>
+          </div>
+        </div>
+        <ol class="name-list lobby-list" id="lobby-list" aria-label="Players in the room"></ol>
+        <label class="field" id="lobby-seed-field">
+          <span>Seed <small>(optional)</small></span>
+          <input id="lobby-seed" autocomplete="off" spellcheck="false" placeholder="Leave blank for a secret random island">
+          <small>Leave it blank to keep the dice and the deck unpredictable.</small>
+        </label>
+        <p class="lobby-status" id="lobby-status" aria-live="polite"></p>
+        <div class="row end"><button type="button" class="btn primary" id="lobby-start">Start game</button></div>
+      </div>
+      <div id="lobby-error" hidden>
+        <p class="lede" id="lobby-error-text" role="alert"></p>
+      </div>
+      <p class="foot"><button type="button" class="btn ghost" id="lobby-back">Back to the start</button></p>
     </div>
   </section>
 

@@ -5,6 +5,8 @@ import { createGame, applyAction, legalActions, actorOf, replay } from './state.
 import * as R from './rules.js';
 import { A, ACTION_TYPES } from './actions.js';
 import { createQueue } from './animate.js';
+import { viewFor, legalFor } from './view.js';
+import { Host, Guest, memoryNetwork, seatOrder } from './net.js';
 
 const NAMES = ['Isla', 'Corin', 'Wren'];
 
@@ -16,7 +18,7 @@ export function positionFor(total, from = 1) {
 
 /** A seeded bot: picks legal actions and fills templates. Used to drive games in tests. */
 export function botAction(state, rng) {
-  const acts = legalActions(state);
+  const acts = state.legal ?? legalActions(state);   // a view carries its own legal list
   const pri = acts.filter(a => !['endTurn', 'proposeTrade', 'maritimeTrade'].includes(a.type));
   let a = pri.length && rng.next() < 0.85 ? rng.pick(pri) : rng.pick(acts);
   if (!a.template) return a;
@@ -360,6 +362,154 @@ export async function runQueueTests(config) {
   return results;
 }
 
+/* ---------- Tests 14–15: online play ---------- */
+const zeroHand = h => Object.values(h).every(n => n === 0);
+
+/** Checks one view against the full state it came from. Returns a list of leaks. */
+function viewLeaks(full, view, seat) {
+  const out = [];
+  if ('rng' in view || 'history' in view || view.seed !== null) out.push('rng, history or seed present');
+  if (view.deck.length) out.push('deck order present');
+  if (full.phase !== 'over') {
+    view.players.forEach((pl, i) => {
+      if (i === seat) return;
+      if (!zeroHand(pl.hand)) out.push(`${pl.name}'s hand visible`);
+      if (pl.cards.length) out.push(`${pl.name}'s cards visible`);
+    });
+  }
+  for (const e of view.events || []) if (e.type === 'steal' && seat !== e.player && seat !== e.victim && e.resource !== null) out.push('stolen resource visible');
+  return out;
+}
+
+export function runViewTests(config) {
+  const name = '14. Views: each seat sees only its own cards';
+  try {
+    const { states } = playBot(config, 'views', 700, ['Isla', 'Corin', 'Wren', 'Bram']);
+    const leaks = [], legalWrong = [];
+    let views = 0, steals = 0, counts = 0;
+    for (const st of states) {
+      for (let seat = 0; seat < st.players.length; seat++) {
+        const v = viewFor(st, seat);
+        views++;
+        leaks.push(...viewLeaks(st, v, seat));
+        if (JSON.stringify(v.players[seat].hand) !== JSON.stringify(st.players[seat].hand)) leaks.push('own hand wrong');
+        v.players.forEach((pl, i) => { if (pl.handCount !== R.handSize(st.players[i].hand) || pl.cardCount !== st.players[i].cards.length) counts++; });
+        if ((st.events || []).some(e => e.type === 'steal')) steals++;
+        const expect = st.phase === 'discard' ? (seat in st.pending.discards ? 1 : 0) : actorOf(st) === seat ? legalActions(st).length : 0;
+        if (v.legal.length !== expect) legalWrong.push(`${st.phase} seat ${seat}`);
+      }
+    }
+    // Game over reveals everything
+    const done = JSON.parse(JSON.stringify(states.at(-1))); done.phase = 'over';
+    const reveal = viewFor(done, 0).players.every((pl, i) => JSON.stringify(pl.hand) === JSON.stringify(done.players[i].hand));
+    const pass = !leaks.length && !legalWrong.length && !counts && reveal;
+    return { name, pass, details: pass
+      ? `${views} views from a seeded 4-player game: no other player's hand or development cards, no deck order, seed, dice state or history. Stolen resources hidden from bystanders (${steals} steals). Card counts always right. Legal moves offered only to the seat that may act. At game over, hands are revealed.`
+      : `Leaks: ${[...new Set(leaks)].slice(0, 4).join('; ') || 'none'}. Wrong legal lists: ${legalWrong.slice(0, 4).join('; ') || 'none'}. Wrong counts: ${counts}. Reveal at end: ${reveal}.` };
+  } catch (err) { return { name, pass: false, details: `Threw: ${err.message}` }; }
+}
+
+const tick = () => new Promise(r => setTimeout(r, 0));
+async function settleNet(n = 6) { for (let i = 0; i < n; i++) await tick(); }
+
+export async function runNetTests(config) {
+  const name = '15. Online: a host and guests play a full game';
+  try {
+    const net = memoryNetwork();
+    let k = 0;
+    const timers = { after: (fn) => setTimeout(fn, 0), every: () => 0, clear: () => {}, now: () => 0 };
+    const host = new Host({ config, code: 'TEST42', hostName: 'Isla', transport: net.host, makeToken: () => `tok${++k}` });
+    host.recording = true;
+    const views = {}, errors = {};
+    let hostView = null;
+    host.hooks.onState = v => { hostView = v; };
+    const join = nm => {
+      const g = new Guest({ transport: net.guest(), name: nm, timers, hooks: {
+        onState: v => { views[nm] = v; }, onError: (msg, code) => { (errors[nm] ||= []).push(code); }
+      } });
+      g.connect();
+      return g;
+    };
+    const guests = Object.fromEntries(['Corin', 'Wren', 'Bram', 'Juno'].map(nm => [nm, join(nm)]));
+    await settleNet();
+    const sixth = join('Late');
+    await settleNet();
+    const fullRejected = (errors.Late || []).includes('full') && host.members.length === 5;
+    host.remove(host.members.find(m => m.name === 'Juno').token);
+    await settleNet();
+    const removed = host.members.length === 4 && !host.members.some(m => m.name === 'Juno');
+    void sixth;
+
+    const seatNames = host.start('net-seed');
+    await settleNet();
+    const expectedOrder = seatOrder(['Isla', 'Corin', 'Wren', 'Bram'].map(n => ({ name: n })), 'net-seed').map(m => m.name);
+    const seatsOk = JSON.stringify(seatNames) === JSON.stringify(expectedOrder) && new Set(seatNames).size === 4;
+
+    // A late joiner is turned away
+    join('Late2');
+    await settleNet();
+    const lateRejected = (errors.Late2 || []).includes('started');
+
+    // Wrong-seat move is refused
+    const corinSeat = host.seats[host.members.find(m => m.name === 'Corin').token];
+    guests.Corin.act({ type: 'endTurn', player: (corinSeat + 1) % 4 });
+    await settleNet();
+    const wrongSeat = (errors.Corin || []).includes('action');
+
+    // Play: whoever has legal moves acts through their own client
+    const rng = createRng('net-bot');
+    const clientFor = nm => (nm === 'Isla' ? { act: a => host.act(a), view: () => hostView } : { act: a => guests[nm].act(a), view: () => views[nm] });
+    let steps = 0, reconnected = null;
+    for (; steps < 450 && host.full.phase !== 'over'; steps++) {
+      const ready = ['Isla', 'Corin', 'Wren', 'Bram'].filter(nm => clientFor(nm).view()?.legal?.length);
+      if (!ready.length) break;
+      const nm = ready[steps % ready.length];
+      const before = host.full.history.length;
+      clientFor(nm).act(botAction(clientFor(nm).view(), rng));
+      await settleNet();
+      if (host.full.history.length === before) throw new Error(`${nm}'s move was not applied: ${(errors[nm] || []).join(', ')}`);
+      if (steps === 150) {   // Wren drops and comes back
+        const wrenSeat = host.seats[host.members.find(m => m.name === 'Wren').token];
+        const wrenToken = host.members.find(m => m.name === 'Wren').token;
+        const link = [...host.links.values()].find(l => l.token === wrenToken);
+        link.conn.close();
+        await Promise.resolve(); await Promise.resolve();
+        const offline = host.online()[wrenSeat] === false;
+        await settleNet(10);
+        reconnected = offline && host.online()[wrenSeat] === true && views.Wren && JSON.stringify(views.Wren.players) === JSON.stringify(viewFor(host.full, wrenSeat).players);
+      }
+    }
+    await settleNet();
+
+    // Every client ends on exactly its own view of the host's state
+    const synced = ['Isla', 'Corin', 'Wren', 'Bram'].every(nm => {
+      const seat = host.seats[host.members.find(m => m.name === nm).token];
+      const mine = viewFor(host.full, seat);
+      const got = clientFor(nm).view();
+      const strip = v => { const c = JSON.parse(JSON.stringify(v)); delete c.events; return c; };
+      return JSON.stringify(strip(got)) === JSON.stringify(strip(mine));
+    });
+    // Nothing sent to a guest ever carried another seat's hand
+    let leaks = 0, stateMsgs = 0;
+    for (const { token, msg } of host.outbox) {
+      if (msg.t !== 'state') continue;
+      stateMsgs++;
+      const seat = host.seats[token];
+      if (msg.view.phase !== 'over') leaks += viewLeaks({ phase: msg.view.phase }, msg.view, seat).length;
+    }
+    // The host can reload: the saved snapshot rebuilds the same game
+    const again = Host.resume({ config, transport: memoryNetwork().host }, JSON.parse(JSON.stringify(host.snapshot())));
+    const resumed = JSON.stringify(again.full) === JSON.stringify(host.full) && Object.keys(host.seats).every(tk => again.seats[tk] === host.seats[tk]) && Object.keys(again.seats).length === Object.keys(host.seats).length;
+
+    const pass = fullRejected && removed && seatsOk && lateRejected && wrongSeat && reconnected && synced && !leaks && resumed && steps > 100;
+    return { name, pass, details:
+      `Lobby: a 6th player is turned away: ${fullRejected}; the host removes a player: ${removed}. Seats shuffled from the seed: ${seatNames.join(', ')} (${seatsOk ? 'as expected' : 'unexpected'}). ` +
+      `Late joiner refused: ${lateRejected}. A move for someone else's seat is refused: ${wrongSeat}. ${steps} moves played from 4 devices${host.full.phase === 'over' ? ' to a win' : ''}. ` +
+      `A guest who drops rejoins the same seat with the current game: ${reconnected}. Every device ends on its own correct view: ${synced}. ` +
+      `${stateMsgs} state messages sent to guests, ${leaks} containing another seat's cards. Host reload rebuilds the same game: ${resumed}.` };
+  } catch (err) { return { name, pass: false, details: `Threw: ${err.message}` }; }
+}
+
 /* ---------- Test 9: layout (browser only) ---------- */
 const overlap = (a, b, pad = 0) => a.left < b.right - pad && b.left < a.right - pad && a.top < b.bottom - pad && b.top < a.bottom - pad;
 const visible = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
@@ -440,7 +590,7 @@ if (typeof window === 'undefined' && typeof process !== 'undefined' && process.a
   const { readFileSync } = await import('node:fs');
   const load = n => JSON.parse(readFileSync(new URL(`../data/${n}.json`, import.meta.url), 'utf8'));
   const config = { ...load('config'), costs: load('costs') };
-  const results = [...runTests(config), ...runEventTests(config), ...(await runQueueTests(config))];
+  const results = [...runTests(config), ...runEventTests(config), ...(await runQueueTests(config)), runViewTests(config), await runNetTests(config)];
   results.splice(8, 0, { name: '9. Layout at 1280 x 800 and 390 x 844, focus styles', pass: true, details: 'Browser only: open index.html?test.', browserOnly: true });
   for (const r of results) console.log(`${r.browserOnly ? 'SKIP' : r.pass ? 'PASS' : 'FAIL'}  ${r.name}\n      ${r.details}`);
   process.exitCode = results.every(r => r.pass) ? 0 : 1;

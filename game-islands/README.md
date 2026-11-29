@@ -15,9 +15,24 @@ python3 -m http.server 8000
 - `index.html?seed=abc` fills in the seed on the start screen.
 - `index.html?seed=abc&names=Ana,Ben,Cy` starts a game straight away.
 - `index.html?test` runs all tests in the browser, including the layout test.
-- `node game-islands/js/tests.js` runs tests 1–8 and 10–13 in Node (test 9 needs a browser).
+- `index.html?join=CODE` joins an online room; `index.html?host=CODE` reopens a room you host.
+- `node game-islands/js/tests.js` runs tests 1–8 and 10–15 in Node (test 9 needs a browser).
 
 A game in progress is saved in the browser as seed + names + action list, and the start screen offers to resume it.
+
+## Play online with friends
+
+1. On the start screen choose **Host an online game**, enter your name and press **Create room**.
+2. Send the invite link (**Copy link** or **Share**). Friends open it, type a name and press **Join game**.
+3. When 3 to 5 players are in, press **Start game**. Seats are shuffled from the seed.
+4. Everyone plays on their own device and sees only their own cards.
+
+Good to know:
+- **The host's tab is the game.** Keep it open. If it closes or the device sleeps, the game pauses; reopening the same address (it ends in `?host=CODE`) resumes it, and guests reconnect on their own.
+- **Guests can refresh or drop out.** Opening the invite link again in the same browser puts them back in their seat.
+- **Connections are direct (WebRTC).** The free PeerJS service only introduces the devices. Some strict work or school networks block direct connections; switching that player to phone data usually helps.
+- **Secrets.** Guests receive only their own hand; other hands and the deck order arrive as counts. The seed is kept from guests so dice can't be predicted. The host's browser holds the full game.
+- PeerJS 1.5.4 is loaded from unpkg, only when you host or join.
 
 ## How to play
 
@@ -47,7 +62,9 @@ js/actions.js       action constructors and readable error messages
 js/state.js         createGame, legalActions, applyAction, replay
 js/ui.js            the hot-seat interface (DOM only, no rules)
 js/animate.js       animation queue (DOM-free) and effects: dice, card flights, pieces, robber, turn wipe, confetti
-js/tests.js         tests 1–8 and 10–13 (Node and browser) and 9 (browser layout)
+js/view.js          what one seat may see: filtered state, filtered events, legal moves per seat
+js/net.js           online play: Host (runs the engine), Guest, in-memory and PeerJS transports
+js/tests.js         tests 1–8 and 10–15 (Node and browser) and 9 (browser layout)
 data/config.json    players, terrains, tokens, harbors, pieces, points, awards, cards, colors
 data/costs.json     build costs
 images/             textures, resource icons and piece silhouettes
@@ -70,9 +87,9 @@ state = applyAction(state, action);  // returns a new state, or throws an Error 
 - **Events.** `state.events` lists what the last action changed (`roll`, `production`, `card_gained`, `card_lost`, `steal`, `robber_moved`, `piece_built`, `trade`, `turn_ended`, `award_changed`, `victory` and a few more). It is replaced on every action, is plain JSON, and no rule reads it. The UI turns events into animations.
 - **Templates.** Some legal actions are templates for the UI to fill in: `discard` (`count`), Windfall (`choose: 2`) and `proposeTrade`.
 
-### Phase B sync notes
+### Online design
 
-Because the engine is deterministic and actions are small JSON objects, the network layer only needs to agree on the seed, the player names and the ordered action list. Each client runs `applyAction` locally; a server (or the host) validates the same way and rejects anything that throws. Hidden information (hands, the card deck order) is in the full state today, so Phase B should keep the authoritative state on the server and send each player a filtered view.
+The host's browser keeps the authoritative state. Guests send actions; the host checks the seat, runs `applyAction`, and sends each seat `viewFor(state, seat)` with that action's events. The board layout is sent once; later updates carry only the robber. The host saves seed, names, seats and the action list in its browser, so a reload replays the game exactly.
 
 ## Assets
 
