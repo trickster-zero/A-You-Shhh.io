@@ -114,6 +114,7 @@ async function init() {
   app.config.colors.forEach((c, i) => document.documentElement.style.setProperty(`--p${i}`, c.hex));
   await checkAssets();
   initTheme();
+  $('new-game').onclick = confirmNewGame;
   document.body.classList.toggle('no-sea-texture', !have['texture-sea']);
 
   if (params.has('test')) return runTestPage();
@@ -842,7 +843,7 @@ function showGameOver() {
     cancellable: false,
     body: [h('p', {}, g.log.at(-1)),
       h('ol', { class: 'standings' }, rows.map(r => h('li', {}, chip(r.i), nameOf(r.i), h('b', {}, `${r.pub + r.hid} VP${r.hid ? ` (${r.hid} from Monuments)` : ''}`))))],
-    actions: [{ label: 'View the board', onClick: closeDialog }, { label: 'New game', primary: true, onClick: () => { closeDialog(); FX.removeBanner(); leaveOnline(); showStart(); } }]
+    actions: [{ label: 'View the board', onClick: closeDialog }, { label: 'New game', primary: true, onClick: confirmNewGame }]
   });
 }
 
@@ -1056,14 +1057,36 @@ function renderNetStatus() {
       : `${app.net.role === 'host' ? 'Hosting' : 'Online'} · ${connected} of ${flags.length} connected${app.net.role === 'host' ? ' · keep this tab open' : ''}`;
 }
 
-function leaveOnline() {
+function leaveOnline({ keepSeat = false } = {}) {
   if (!app.net) return;
   try { app.net.leave(); } catch { /* already gone */ }
-  if (app.net.role === 'guest') store.del(JOIN_KEY(app.net.code));
+  if (app.net.role === 'guest' && !keepSeat) store.del(JOIN_KEY(app.net.code));
+  if (app.net.role === 'host' && !keepSeat) clearRoom(app.net.code);
   app.net = null;
   app.game = null;
   app.inbox = [];
   app.awaiting = false;
+}
+
+/* ---------- new game from the panel ---------- */
+function confirmNewGame() {
+  const g = app.game;
+  const over = g?.phase === 'over';
+  const toStart = opts => { closeDialog(); FX.removeBanner(); leaveOnline(opts); history.replaceState(null, '', pageUrl({})); showStart(); };
+  if (over) return toStart();
+  if (!online()) {
+    return dialog({ title: 'Start a new game?',
+      body: [h('p', {}, 'This game is saved in this browser. You can pick it up again with "Resume saved game" on the start screen.')],
+      actions: [{ label: 'Keep playing', onClick: closeDialog }, { label: 'New game', primary: true, onClick: () => toStart() }] });
+  }
+  if (app.net.role === 'host') {
+    return dialog({ title: 'End this game?',
+      body: [h('p', {}, "You're the host, so leaving ends the game for everyone and closes the room.")],
+      actions: [{ label: 'Keep playing', onClick: closeDialog }, { label: 'End game for everyone', primary: true, onClick: () => toStart() }] });
+  }
+  dialog({ title: 'Leave this game?',
+    body: [h('p', {}, `The others will wait for you, since nobody can play your seat. Open the invite link again in this browser to come back to room ${app.net.code}.`)],
+    actions: [{ label: 'Keep playing', onClick: closeDialog }, { label: 'Leave game', primary: true, onClick: () => toStart({ keepSeat: true }) }] });
 }
 
 /* ---------- log ---------- */
