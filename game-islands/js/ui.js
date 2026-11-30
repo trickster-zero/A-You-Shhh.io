@@ -98,7 +98,7 @@ function setTheme(t) {
   if (t === 'day') document.documentElement.dataset.theme = 'day'; else delete document.documentElement.dataset.theme;
   try { localStorage.setItem(THEME_KEY, t); } catch { /* ignore */ }
   document.querySelectorAll('.theme-toggle').forEach(b => {
-    b.textContent = t === 'day' ? 'Night' : 'Day';
+    b.textContent = t === 'day' ? 'Switch to night' : 'Switch to day';
     b.setAttribute('aria-label', t === 'day' ? 'Switch to the night theme' : 'Switch to the day theme');
   });
 }
@@ -123,12 +123,22 @@ function initQualityPicker() {
   const sea = document.querySelector('.sea');
   if (sea && !sea.querySelector('.sea-noise')) sea.prepend(h('div', { class: 'sea-noise' }));
   applyQuality(app.quality, { save: false });
-  if (document.querySelector('.quality-picker')) return;
+  if (document.querySelector('.display-menu')) return;
   const labels = { low: 'Low', medium: 'Medium', high: 'High' };
-  const picker = h('div', { class: 'quality-picker', role: 'group', 'aria-label': 'Visual quality' },
-    h('span', { class: 'quality-label' }, 'Quality'),
+  const picker = h('div', { class: 'quality-picker', role: 'group', 'aria-label': 'Detail' },
     LEVELS.map(level => h('button', { type: 'button', class: 'btn ghost', 'data-level': level, 'aria-pressed': String(level === app.quality), onclick: () => applyQuality(level) }, labels[level])));
-  document.querySelector('.panel-head').after(picker);
+  const head = document.querySelector('.panel-head .head-actions');
+  const themeBtn = head.querySelector('.theme-toggle');
+  const menu = h('details', { class: 'display-menu' },
+    h('summary', { class: 'btn ghost head-btn' }, 'Display'),
+    h('div', { class: 'display-pop' },
+      h('p', { class: 'pop-label' }, 'Theme'), themeBtn,
+      h('p', { class: 'pop-label' }, 'Detail'), picker,
+      h('p', { class: 'pop-note' }, 'Lower detail runs smoother on older phones.')));
+  head.append(menu);
+  // close on Escape or a click elsewhere
+  menu.addEventListener('keydown', ev => { if (ev.key === 'Escape' && menu.open) { menu.open = false; menu.querySelector('summary').focus(); } });
+  document.addEventListener('pointerdown', ev => { if (menu.open && !menu.contains(ev.target)) menu.open = false; });
 }
 
 /* ---------- start ---------- */
@@ -401,7 +411,7 @@ function drawHarbor(hb) {
     hb.kind !== 'any'
       ? (have[`icon-${hb.kind}`] ? s('image', { href: `images/icon-${hb.kind}.png`, x: bx - 8, y: by - 14, width: 16, height: 16 })
         : s('circle', { cx: bx, cy: by - 6, r: 5, fill: app.config.terrains[hb.kind].fill }))
-      : s('text', { x: bx, y: by - 3, 'text-anchor': 'middle', 'font-size': 7, fill: '#868b93', 'letter-spacing': '.06em' }, 'ANY'),
+      : s('text', { x: bx, y: by - 3, 'text-anchor': 'middle', 'font-size': 7, fill: '#868b93', 'font-style': 'italic' }, 'Any'),
     s('text', { class: 'harbor-rate', x: bx, y: by + (hb.kind === 'any' ? 7 : 9), 'text-anchor': 'middle', 'font-size': 9, 'font-weight': 600, fill: '#e8dcc4' }, label)
   );
 }
@@ -679,8 +689,8 @@ function renderPanel(t) {
     return h('li', { class: i === g.current ? 'turn' : '', 'data-player': i, 'aria-label': `${pl.name}: ${pub} victory points${showHidden ? ` plus ${hid} hidden` : ''}, ${cardCount(pl)} resource cards, ${devCount(pl)} development cards${awards.length ? `, holds ${awards.map(k => g.config.awards[k].label).join(' and ')}` : ''}${i === g.current ? ', taking this turn' : ''}` },
       chip(i),
       h('div', {},
-        h('div', { class: 'pname' }, pl.name, i === g.current ? h('small', {}, 'turn') : null, online() && i === me ? h('small', { class: 'you' }, 'you') : null,
-          online() && app.net.online?.[i] === false ? h('small', { class: 'away' }, 'offline') : null),
+        h('div', { class: 'pname' }, pl.name, i === g.current ? h('small', {}, 'Playing') : null, online() && i === me ? h('small', { class: 'you' }, 'You') : null,
+          online() && app.net.online?.[i] === false ? h('small', { class: 'away' }, 'Offline') : null),
         h('div', { class: 'meta' }, h('span', { 'data-count': i }, plural(d.cards[i], 'card')), ' · ', h('span', { 'data-dev': i }, `${d.dev[i]} dev`), ` · ${plural(pl.played.privateer, 'privateer')}`,
           awards.map(k => h('span', { class: 'award', title: g.config.awards[k].label }, g.config.awards[k].label)))),
       h('div', { class: 'vp' }, h('span', { 'data-vp': i }, String(d.vp[i] + (showHidden ? hid : 0))), h('small', {}, showHidden ? `VP (${hid} hidden)` : 'VP')));
@@ -989,8 +999,8 @@ function renderLobby(lobby) {
   const min = app.config.players.min, max = app.config.players.max, n = lobby.players.length;
   $('lobby-list').replaceChildren(...lobby.players.map((pl, i) => h('li', {},
     h('span', { class: 'chip big lobby-chip', 'aria-hidden': 'true' }, pl.name[0]?.toUpperCase() || '?'),
-    h('span', { class: 'lobby-name' }, pl.name, pl.isHost ? h('small', {}, 'host') : null, !pl.connected ? h('small', { class: 'away' }, 'offline') : null,
-      app.net.role === 'guest' && pl.name === app.net.name ? h('small', { class: 'you' }, 'you') : null),
+    h('span', { class: 'lobby-name' }, pl.name, pl.isHost ? h('small', {}, 'Host') : null, !pl.connected ? h('small', { class: 'away' }, 'Offline') : null,
+      app.net.role === 'guest' && pl.name === app.net.name ? h('small', { class: 'you' }, 'You') : null),
     isHost && !pl.isHost ? h('button', { class: 'btn ghost', type: 'button', onclick: () => app.net.host.remove(app.net.host.members[i].token) }, 'Remove') : null)));
   $('lobby-seed-field').hidden = !isHost;
   $('lobby-start').hidden = !isHost;
