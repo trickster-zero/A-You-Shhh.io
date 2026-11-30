@@ -6,6 +6,8 @@ import { hexCorners, seaHexes } from './board.js';
 import * as FX from './animate.js';
 import { viewFor } from './view.js';
 import * as NET from './net.js';
+import * as TX from './textures.js';
+import { getQuality, setQuality, LEVELS } from './quality.js';
 
 const S = 56;                       // pixels per hex unit
 const SVGNS = 'http://www.w3.org/2000/svg';
@@ -38,7 +40,7 @@ function setAttrs(e, attrs) {
 const f = n => Math.round(n * 100) / 100;
 
 /* ---------- assets: draw a plain fallback when a file is missing ---------- */
-const ASSETS = ['texture-parchment', 'texture-sea', 'icon-timber', 'icon-clay', 'icon-fleece', 'icon-grain', 'icon-iron', 'icon-barrens', 'piece-settlement', 'piece-city', 'piece-road'];
+const ASSETS = ['icon-timber', 'icon-clay', 'icon-fleece', 'icon-grain', 'icon-iron', 'icon-barrens', 'piece-settlement', 'piece-city', 'piece-road'];
 const have = {};
 function checkAssets() {
   return Promise.all(ASSETS.map(name => new Promise(done => {
@@ -67,6 +69,7 @@ const app = {
   busy: false,         // true while the animation queue plays
   display: null,       // panel numbers shown during animations; they catch up as each effect lands
   logRendered: 0,
+  quality: 'medium',   // 'low' | 'medium' | 'high' (js/quality.js)
   net: null,           // online play: { role, code, seat, send, leave, online }
   awaiting: false,     // a guest's move is on its way to the host
   inbox: [],           // views that arrived while animations were playing
@@ -107,15 +110,37 @@ function initTheme() {
   setTheme(t);
 }
 
+/* ---------- quality (js/quality.js) ---------- */
+function applyQuality(level, { save = true } = {}) {
+  app.quality = save ? setQuality(level) : level;
+  document.documentElement.dataset.quality = app.quality;
+  const noise = document.querySelector('.sea-noise');
+  if (noise) noise.style.backgroundImage = app.quality === 'low' ? 'none' : `url("${TX.seaNoiseUri()}")`;
+  document.querySelectorAll('.quality-picker button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.level === app.quality)));
+  if (app.game && !$('app').hidden) { buildBoard(); render(); }
+}
+function initQualityPicker() {
+  const sea = document.querySelector('.sea');
+  if (sea && !sea.querySelector('.sea-noise')) sea.prepend(h('div', { class: 'sea-noise' }));
+  applyQuality(app.quality, { save: false });
+  if (document.querySelector('.quality-picker')) return;
+  const labels = { low: 'Low', medium: 'Medium', high: 'High' };
+  const picker = h('div', { class: 'quality-picker', role: 'group', 'aria-label': 'Visual quality' },
+    h('span', { class: 'quality-label' }, 'Quality'),
+    LEVELS.map(level => h('button', { type: 'button', class: 'btn ghost', 'data-level': level, 'aria-pressed': String(level === app.quality), onclick: () => applyQuality(level) }, labels[level])));
+  document.querySelector('.panel-head').after(picker);
+}
+
 /* ---------- start ---------- */
 async function init() {
   const [config, costs] = await Promise.all(['config', 'costs'].map(n => fetch(`data/${n}.json`).then(r => r.json())));
   app.config = { ...config, costs };
   app.config.colors.forEach((c, i) => document.documentElement.style.setProperty(`--p${i}`, c.hex));
+  applyQuality(getQuality({ forced: params.get('quality') }), { save: false });
   await checkAssets();
   initTheme();
+  initQualityPicker();
   $('new-game').onclick = confirmNewGame;
-  document.body.classList.toggle('no-sea-texture', !have['texture-sea']);
 
   if (params.has('test')) return runTestPage();
 
@@ -227,13 +252,10 @@ function buildBoard() {
   svg.setAttribute('viewBox', `${f(minX)} ${f(minY)} ${f(maxX - minX)} ${f(maxY - minY)}`);
   svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
 
+  const q = app.quality, rich = q !== 'low';
   const defs = s('defs', {},
-    s('pattern', { id: 'paper', patternUnits: 'userSpaceOnUse', width: 220, height: 220 },
-      have['texture-parchment'] ? s('image', { href: 'images/texture-parchment.png', width: 220, height: 220, preserveAspectRatio: 'xMidYMid slice' }) : s('rect', { width: 220, height: 220, fill: '#e8dcc4' })),
-    s('pattern', { id: 'seatex', patternUnits: 'userSpaceOnUse', width: 260, height: 260 },
-      have['texture-sea'] ? s('image', { href: 'images/texture-sea.png', width: 260, height: 260, preserveAspectRatio: 'xMidYMid slice' }) : s('rect', { width: 260, height: 260, fill: '#16303f' })),
-    // Soft inner shadow for hexes
-    s('filter', { id: 'inner', x: '-10%', y: '-10%', width: '120%', height: '120%' },
+    // Soft inner shadow for hexes (Medium and High)
+    rich && s('filter', { id: 'inner', x: '-10%', y: '-10%', width: '120%', height: '120%' },
       s('feFlood', { 'flood-color': '#000', 'flood-opacity': '.55' }),
       s('feComposite', { in2: 'SourceAlpha', operator: 'out' }),
       s('feGaussianBlur', { stdDeviation: 5 }),
@@ -248,34 +270,88 @@ function buildBoard() {
     s('radialGradient', { id: 'token-shade', cx: '.4', cy: '.35', r: '.75' },
       s('stop', { offset: '0', 'stop-color': '#fff', 'stop-opacity': '.25' }),
       s('stop', { offset: '1', 'stop-color': '#000', 'stop-opacity': '.18' })),
-    // Dark outline so tinted pieces read on any terrain
-    s('filter', { id: 'piece-edge', x: '-30%', y: '-30%', width: '160%', height: '160%' },
+    // Dark outline so tinted pieces read on any terrain (Medium and High; Low draws a plain outline instead)
+    rich && s('filter', { id: 'piece-edge', x: '-30%', y: '-30%', width: '160%', height: '160%' },
       s('feMorphology', { in: 'SourceAlpha', operator: 'dilate', radius: 1.4, result: 'fat' }),
       s('feFlood', { 'flood-color': '#0a0e13', 'flood-opacity': '.9' }),
       s('feComposite', { in2: 'fat', operator: 'in', result: 'edge' }),
       s('feDropShadow', { in: 'edge', dx: 0, dy: 2, stdDeviation: 1.5, 'flood-opacity': '.6', result: 'drop' }),
       s('feMerge', {}, s('feMergeNode', { in: 'drop' }), s('feMergeNode', { in: 'SourceGraphic' }))),
     ...['settlement', 'city', 'road'].map(k => s('mask', { id: `mask-${k}`, maskUnits: 'userSpaceOnUse', maskContentUnits: 'userSpaceOnUse', x: -40, y: -40, width: 80, height: 80 },
-      s('image', { href: `images/piece-${k}.png`, x: -PIECE[k] / 2, y: -PIECE[k] / 2, width: PIECE[k], height: PIECE[k] })))
+      s('image', { href: `images/piece-${k}.png`, x: -PIECE[k] / 2, y: -PIECE[k] / 2, width: PIECE[k], height: PIECE[k] }))),
+    // Island shadow and the per-hex hover shadow are blurred once here, then only faded (Medium and High)
+    rich && s('filter', { id: 'soft-shadow', x: '-20%', y: '-20%', width: '140%', height: '140%' }, s('feGaussianBlur', { stdDeviation: 4 })),
+    rich && s('filter', { id: 'lift-shadow', x: '-30%', y: '-30%', width: '160%', height: '160%' }, s('feGaussianBlur', { stdDeviation: 6 }))
   );
+  // Procedural textures (js/textures.js): terrain patterns and paper at every level; grain as specks or turbulence.
+  defs.insertAdjacentHTML('beforeend', [
+    ...TX.TERRAINS.map(tn => TX.terrainPattern(tn)),
+    TX.paperPattern({ grain: rich }),
+    rich ? TX.grainPattern() : '',
+    q === 'high' ? TX.grainFilter() : ''
+  ].join(''));
 
   const seaLayer = s('g', { class: 'sea-hexes', 'aria-hidden': 'true' },
-    sea.map(x => s('polygon', { points: poly(hexCorners(x.q, x.r)), fill: 'url(#seatex)', 'fill-opacity': '.28', stroke: 'rgba(143,211,255,.08)', 'stroke-width': 1 })));
+    sea.map(x => s('polygon', { points: poly(hexCorners(x.q, x.r)), fill: 'rgba(143,211,255,.035)', stroke: 'rgba(143,211,255,.08)', 'stroke-width': 1 })));
 
   const beach = s('g', { id: 'beach', 'aria-hidden': 'true' }, board.hexes.map(hx => {
     const cs = hexCorners(hx.q, hx.r).map(c => ({ x: hx.x + (c.x - hx.x) * 1.2, y: hx.y + (c.y - hx.y) * 1.2 }));
     return s('polygon', { points: poly(cs), fill: '#ead9ad', stroke: '#ead9ad', 'stroke-width': 6, 'stroke-linejoin': 'round' });
   }));
+  // One soft shadow under the whole island, offset down and right (Medium and High)
+  const islandShadow = rich ? s('g', { id: 'island-shadow', 'aria-hidden': 'true', filter: 'url(#soft-shadow)', transform: 'translate(3 3)' },
+    board.hexes.map(hx => s('polygon', { points: poly(hexCorners(hx.q, hx.r)), fill: 'rgba(0,0,0,.42)' }))) : null;
   const hexLayer = s('g', { id: 'hexes' }, board.hexes.map(drawHex));
+  // Paper grain over the board: turbulence on High, static specks on Medium, none on Low
+  const vb = svg.viewBox.baseVal;
+  // Grain is clipped to the island and its beach, so no rectangle edge shows over the sea
+  if (rich) defs.append(s('clipPath', { id: 'island-clip' }, board.hexes.map(hx => s('polygon', {
+    points: poly(hexCorners(hx.q, hx.r).map(c => ({ x: hx.x + (c.x - hx.x) * 1.2, y: hx.y + (c.y - hx.y) * 1.2 })))
+  }))));
+  const grain = q === 'high'
+    ? s('rect', { class: 'board-grain', x: vb.x, y: vb.y, width: vb.width, height: vb.height, filter: 'url(#grain)', 'clip-path': 'url(#island-clip)', 'pointer-events': 'none', 'aria-hidden': 'true' })
+    : q === 'medium' ? s('rect', { class: 'board-grain', x: vb.x, y: vb.y, width: vb.width, height: vb.height, fill: 'url(#grain-dots)', 'clip-path': 'url(#island-clip)', 'pointer-events': 'none', 'aria-hidden': 'true' }) : null;
   const harborLayer = s('g', { id: 'harbors', 'aria-hidden': 'true' }, board.harbors.map(drawHarbor));
   const edgeLayer = s('g', { id: 'edge-targets' }, Object.values(board.edges).map(drawEdgeTarget));
   const vertexLayer = s('g', { id: 'vertex-targets' }, Object.values(board.vertices).map(drawVertexTarget));
-  svg.replaceChildren(defs, seaLayer, beach, harborLayer, hexLayer,
+  svg.replaceChildren(...[defs, seaLayer, beach, islandShadow, harborLayer, hexLayer, grain].filter(Boolean),
     s('g', { id: 'roads', 'aria-hidden': 'true' }), s('g', { id: 'buildings', 'aria-hidden': 'true' }),
     drawRobber(), s('g', { id: 'ghost', 'aria-hidden': 'true' }), edgeLayer, vertexLayer);
   svg.onkeydown = arrowNav;
 }
 const PIECE = { settlement: 30, city: 38, road: 48 };
+
+/** A tinted piece with an outline: the filter on Medium/High, a dark masked copy behind it on Low. */
+function pieceBody(body, size, kind) {
+  if (app.quality !== 'low') return s('g', { filter: 'url(#piece-edge)' }, body);
+  const edge = have[`piece-${kind}`]
+    ? s('rect', { x: -size * .55, y: -size * .55, width: size * 1.1, height: size * 1.1, fill: '#0a0e13', opacity: '.85', mask: `url(#mask-${kind})`, transform: 'scale(1.08)' })
+    : null;
+  return s('g', {}, edge, body);
+}
+
+/** A small pennant in the owner's colour on top of a city; it sways on High. */
+function pennant(color, vid) {
+  const delay = (parseInt(vid.replace(/\D/g, '').slice(-3), 10) % 40) / 10;
+  return s('g', { class: 'pennant', style: `animation-delay:-${delay}s`, 'aria-hidden': 'true' },
+    s('line', { x1: 7, y1: -12, x2: 7, y2: -27, stroke: '#2a2219', 'stroke-width': 1.4, 'stroke-linecap': 'round' }),
+    s('path', { d: 'M7.6,-27 L18,-24 L7.6,-20.5 Z', fill: color, stroke: '#0a0e13', 'stroke-width': .8, 'stroke-linejoin': 'round' }));
+}
+
+/** Smoke rises from one settlement: the current player's newest, else the newest on the board. */
+function smokeVertex(g) {
+  const order = [];
+  for (const a of g.history || []) if (a.type === 'placeSettlement' || a.type === 'buildSettlement') order.push(a);
+  const live = order.filter(a => g.buildings[a.vertex]?.kind === 'settlement');
+  const mine = live.filter(a => a.player === g.current);
+  const pick = (mine.length ? mine : live).at(-1);
+  if (pick) return pick.vertex;
+  return Object.keys(g.buildings).find(v => g.buildings[v].kind === 'settlement') ?? null;   // views carry no history
+}
+function smoke() {
+  return s('g', { class: 'smoke', 'aria-hidden': 'true', transform: 'translate(5 -15)' },
+    [0, 1, 2].map(i => s('circle', { cx: 0, cy: 0, r: 3, fill: 'rgba(233,228,218,.75)', style: `animation-delay:${i * 2}s` })));
+}
 const poly = corners => corners.map(c => `${f(c.x * S)},${f(c.y * S)}`).join(' ');
 
 function hexLabel(hx) { return `${app.config.terrains[hx.terrain].label}${hx.token ? ` ${hx.token}` : ''}`; }
@@ -286,9 +362,12 @@ function drawHex(hx) {
   const corners = hexCorners(hx.q, hx.r);
   const inset = corners.map(c => ({ x: hx.x + (c.x - hx.x) * .93, y: hx.y + (c.y - hx.y) * .93 }));
   const hot = app.config.hotNumbers.includes(hx.token);
+  const rich = app.quality !== 'low';
   const g = s('g', { class: 'hex', id: `hex-${hx.id}`, 'data-terrain': hx.terrain, role: 'button', 'data-x': cx, 'data-y': cy, 'data-hex': hx.id, tabindex: -1 },
-    s('polygon', { class: 'hex-fill', points: poly(corners), fill: t.fill, filter: 'url(#inner)' }),
-    s('polygon', { points: poly(corners), fill: 'url(#paper)', opacity: '.32', style: 'mix-blend-mode:multiply' }),
+    // Pre-blurred shadow that fades in as the hex lifts (Medium and High)
+    rich ? s('polygon', { class: 'hex-shadow', points: poly(corners), fill: 'rgba(0,0,0,.55)', filter: 'url(#lift-shadow)', transform: 'translate(4 7)' }) : null,
+    s('polygon', { class: 'hex-fill', points: poly(corners), fill: t.fill, filter: rich ? 'url(#inner)' : null }),
+    s('polygon', { class: 'hex-pattern', points: poly(corners), fill: `url(#pat-${hx.terrain})`, 'pointer-events': 'none' }),
     s('polygon', { points: poly(inset), fill: 'none', stroke: 'url(#bevel)', 'stroke-width': 4 }),
     s('polygon', { class: 'hex-ring', points: poly(corners) }),
     s('polygon', { class: 'hex-glow', points: poly(inset), fill: 'rgba(232,176,75,.32)', stroke: '#e8b04b', 'stroke-width': 3, opacity: 0 }),
@@ -389,8 +468,13 @@ function renderBoard(t) {
     const body = have['piece-road']
       ? s('rect', { x: -PIECE.road / 2, y: -PIECE.road / 2, width: PIECE.road, height: PIECE.road, fill: colorOf(p), mask: 'url(#mask-road)' })
       : s('rect', { x: -21, y: -5, width: 42, height: 10, rx: 4, fill: colorOf(p) });
-    return s('g', { transform: `translate(${f(mx)} ${f(my)}) rotate(${f(ang)})` }, s('g', { class: pendingClass(key), 'data-key': key, filter: 'url(#piece-edge)' }, body));
+    const shade = have['piece-road']
+      ? s('rect', { x: -PIECE.road / 2 + 1.5, y: -PIECE.road / 2 + 2, width: PIECE.road, height: PIECE.road, fill: 'rgba(0,0,0,.35)', mask: 'url(#mask-road)' })
+      : s('rect', { x: -20, y: -3, width: 42, height: 10, rx: 4, fill: 'rgba(0,0,0,.35)' });
+    return s('g', { transform: `translate(${f(mx)} ${f(my)}) rotate(${f(ang)})` },
+      s('g', { class: pendingClass(key), 'data-key': key }, shade, pieceBody(body, PIECE.road, 'road')));
   }));
+  const smokeAt = app.quality === 'high' ? smokeVertex(g) : null;
   builds.replaceChildren(...Object.entries(g.buildings).map(([vid, b]) => {
     const v = B.vertices[vid], x = v.x * S, y = v.y * S, k = b.kind, size = PIECE[k];
     const key = `b:${vid}:${k}`;
@@ -399,7 +483,10 @@ function renderBoard(t) {
       : s('path', { d: k === 'city' ? 'M-15,13 L-15,-3 L-6,-11 L3,-3 L3,-6 L15,-6 L15,13 Z' : 'M-11,11 L-11,-2 L0,-12 L11,-2 L11,11 Z', fill: colorOf(b.player) });
     return s('g', { transform: `translate(${f(x)} ${f(y)})` },
       s('g', { class: pendingClass(key), 'data-key': key },
-        s('g', { filter: 'url(#piece-edge)' }, body),
+        s('ellipse', { class: 'contact', cx: 1, cy: size * .36, rx: size * .44, ry: 3.6, fill: 'rgba(0,0,0,.38)' }),
+        pieceBody(body, size, k),
+        k === 'city' && app.quality === 'high' ? pennant(colorOf(b.player), vid) : null,
+        smokeAt === vid ? smoke() : null,
         s('circle', { cx: size * .3, cy: size * .3, r: 7, fill: '#0a0e13', stroke: colorOf(b.player), 'stroke-width': 1.5 }),
         s('text', { x: size * .3, y: size * .3 + 3.2, 'text-anchor': 'middle', 'font-size': 9, 'font-weight': 600, fill: '#e9e4da' }, letterOf(b.player))));
   }));
@@ -1349,7 +1436,7 @@ function present(prev, next) {
 /* ---------- test page ---------- */
 async function runTestPage() {
   $('tests').hidden = false;
-  const { runTests, layoutTest, runEventTests, runQueueTests, runViewTests, runNetTests } = await import('./tests.js');
+  const { runTests, layoutTest, runEventTests, runQueueTests, runViewTests, runNetTests, runQualityTests, lowQualityTest, runTextureTests } = await import('./tests.js');
   const list = $('test-list');
   const show = r => list.append(h('li', { class: r.pass ? 'pass' : 'fail' }, h('span', { class: 'tag' }, r.pass ? 'PASS' : 'FAIL'), h('b', {}, r.name), h('p', {}, r.details)));
   const results = runTests(app.config);
@@ -1358,7 +1445,9 @@ async function runTestPage() {
   const layout = await layoutTest();
   show(layout);
   results.push(layout);
-  const more = [...runEventTests(app.config), ...(await runQueueTests(app.config)), runViewTests(app.config), await runNetTests(app.config)];
+  const parseSvg = src => { const d = new DOMParser().parseFromString(src, 'image/svg+xml'); return d.querySelector('parsererror') ? 'parse error' : null; };
+  const more = [...runEventTests(app.config), ...(await runQueueTests(app.config)), runViewTests(app.config), await runNetTests(app.config),
+    runQualityTests(), await lowQualityTest(), runTextureTests(parseSvg)];
   more.forEach(show);
   results.push(...more);
   const passed = results.filter(r => r.pass).length;

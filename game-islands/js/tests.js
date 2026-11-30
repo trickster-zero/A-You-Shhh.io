@@ -7,6 +7,8 @@ import { A, ACTION_TYPES } from './actions.js';
 import { createQueue } from './animate.js';
 import { viewFor, legalFor } from './view.js';
 import { Host, Guest, memoryNetwork, seatOrder } from './net.js';
+import { getQuality, setQuality, autoQuality, QUALITY_KEY } from './quality.js';
+import * as TX from './textures.js';
 
 const NAMES = ['Isla', 'Corin', 'Wren'];
 
@@ -585,12 +587,103 @@ export async function layoutTest() {
   return { name, pass: !problems.length, details: problems.length ? problems.join('; ') : `${notes.join('. ')}. No sideways scroll; desktop fits without scrolling; phone panel sits below the board with buttons at least 44px.` };
 }
 
+/* ---------- Tests 16–18: quality setting and procedural textures ---------- */
+function memoryStorage() {
+  const m = new Map();
+  return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k), dump: () => Object.fromEntries(m) };
+}
+
+export function runQualityTests() {
+  const name = '16. Quality: defaults to medium and remembers a change';
+  try {
+    const store = memoryStorage();
+    const plain = {};   // no media queries, no width: an ordinary environment
+    const first = getQuality({ storage: store, env: plain });
+    const set = setQuality('high', { storage: store });
+    const after = getQuality({ storage: store, env: plain });
+    const saved = store.dump()[QUALITY_KEY];
+    const ignored = setQuality('ultra', { storage: store }) === 'high' && getQuality({ storage: store, env: plain }) === 'high';
+    store.setItem(QUALITY_KEY, 'nonsense');
+    const badSaved = getQuality({ storage: store, env: plain }) === 'medium';
+    const reduced = autoQuality({ matchMedia: q => ({ matches: q.includes('reduce') }) }) === 'low';
+    const narrow = autoQuality({ matchMedia: q => ({ matches: q.includes('max-width') }) }) === 'low';
+    const wide = autoQuality({ matchMedia: () => ({ matches: false }) }) === 'medium';
+    const forced = getQuality({ storage: store, env: plain, forced: 'low' }) === 'low';
+    const pass = first === 'medium' && set === 'high' && after === 'high' && saved === 'high' && ignored && badSaved && reduced && narrow && wide && forced;
+    return { name, pass, details: `Default: ${first}. After choosing High: ${after} (saved as "${saved}"). Unknown level ignored: ${ignored}. Bad saved value falls back: ${badSaved}. Reduced motion picks low: ${reduced}; under 640 px picks low: ${narrow}; wide screen picks medium: ${wide}. ?quality= forces a level: ${forced}.` };
+  } catch (err) { return { name, pass: false, details: `Threw: ${err.message}` }; }
+}
+
+export function runTextureTests(parse = null) {
+  const name = '18. Textures: valid SVG patterns for all six terrains';
+  try {
+    const problems = [];
+    const sizes = [];
+    for (const terrain of TX.TERRAINS) {
+      const svg = TX.terrainPattern(terrain);
+      const why = TX.xmlProblem(svg);
+      if (why) problems.push(`${terrain}: ${why}`);
+      const root = svg.match(/^<pattern id="pat-([a-z]+)" patternUnits="userSpaceOnUse" width="(\d+(?:\.\d+)?)" height="(\d+(?:\.\d+)?)">/);
+      if (!root || root[1] !== terrain || !(+root[2] > 0) || !(+root[3] > 0)) problems.push(`${terrain}: not a sized <pattern>`);
+      if (!/<(circle|path|polyline|rect)\b/.test(svg)) problems.push(`${terrain}: no marks`);
+      if (TX.terrainPattern(terrain) !== svg) problems.push(`${terrain}: not repeatable`);
+      if (parse) { const why2 = parse(`<svg xmlns="http://www.w3.org/2000/svg"><defs>${svg}</defs></svg>`); if (why2) problems.push(`${terrain}: browser parser: ${why2}`); }
+      sizes.push(`${terrain} ${root?.[2]}x${root?.[3]}`);
+    }
+    for (const [label, svg] of [['paper', TX.paperPattern()], ['grain specks', TX.grainPattern()], ['grain filter', TX.grainFilter()]]) {
+      const why = TX.xmlProblem(svg);
+      if (why) problems.push(`${label}: ${why}`);
+    }
+    let rejectsBad = false;
+    try { TX.terrainPattern('lava'); } catch { rejectsBad = true; }
+    const parserCatches = TX.xmlProblem('<pattern><rect></pattern>') !== null && TX.xmlProblem('<a x=1/>') !== null;
+    const pass = !problems.length && rejectsBad && parserCatches;
+    return { name, pass, details: pass
+      ? `All six patterns are well-formed, sized, contain marks and are identical on every call (${sizes.join(', ')}). Paper and grain textures are well-formed too. ${parse ? 'The browser\'s SVG parser accepts them. ' : ''}An unknown terrain is refused, and the checker rejects broken SVG.`
+      : `${problems.slice(0, 5).join('; ') || 'none'}. Unknown terrain refused: ${rejectsBad}. Checker rejects broken SVG: ${parserCatches}.` };
+  } catch (err) { return { name, pass: false, details: `Threw: ${err.message}` }; }
+}
+
+/** Browser only: Low draws no SVG filters and no drop shadows; Medium and High do. */
+export async function lowQualityTest() {
+  const name = '17. Low quality: no filters or shadow elements';
+  const counts = {};
+  try {
+    for (const q of ['low', 'medium', 'high']) {
+      const frame = document.createElement('iframe');
+      frame.style.cssText = 'position:fixed;left:-20000px;top:0;width:1280px;height:800px;border:0;';
+      frame.src = `index.html?seed=quality-check&names=Isla,Corin,Wren&ready=1&quality=${q}`;
+      document.body.append(frame);
+      await new Promise(res => frame.addEventListener('load', res, { once: true }));
+      const doc = frame.contentDocument;
+      for (let i = 0; i < 200 && !doc.querySelector('#hexes .hex'); i++) await new Promise(r => setTimeout(r, 25));
+      // place a settlement and a road so pieces are on the board
+      for (let i = 0; i < 2; i++) { doc.querySelector('#board .legal')?.dispatchEvent(new MouseEvent('click', { bubbles: true })); await new Promise(r => setTimeout(r, 400)); }
+      const board = doc.getElementById('board');
+      const filtersStyled = [...board.querySelectorAll('*')].filter(el => { const f = frame.contentWindow.getComputedStyle(el).filter; return f && f !== 'none'; }).length;
+      counts[q] = {
+        filterEls: board.querySelectorAll('filter').length,
+        filterAttrs: board.querySelectorAll('[filter]').length,
+        styled: filtersStyled,
+        shadows: board.querySelectorAll('.hex-shadow, #island-shadow').length,
+        pieces: board.querySelectorAll('#buildings [data-key], #roads [data-key]').length
+      };
+      frame.remove();
+    }
+    const low = counts.low, med = counts.medium;
+    const pass = low.filterEls === 0 && low.filterAttrs === 0 && low.styled === 0 && low.shadows === 0 && low.pieces > 0 && med.filterEls > 0 && med.shadows > 0;
+    const fmt = c => `${c.filterEls} filters, ${c.filterAttrs} filtered elements, ${c.styled} CSS filters, ${c.shadows} shadow layers, ${c.pieces} pieces`;
+    return { name, pass, details: `Low: ${fmt(low)}. Medium: ${fmt(med)}. High: ${fmt(counts.high)}.` };
+  } catch (err) { return { name, pass: false, details: `Threw: ${err.message}` }; }
+}
+
 /* ---------- Node entry ---------- */
 if (typeof window === 'undefined' && typeof process !== 'undefined' && process.argv?.[1]?.endsWith('tests.js')) {
   const { readFileSync } = await import('node:fs');
   const load = n => JSON.parse(readFileSync(new URL(`../data/${n}.json`, import.meta.url), 'utf8'));
   const config = { ...load('config'), costs: load('costs') };
-  const results = [...runTests(config), ...runEventTests(config), ...(await runQueueTests(config)), runViewTests(config), await runNetTests(config)];
+  const results = [...runTests(config), ...runEventTests(config), ...(await runQueueTests(config)), runViewTests(config), await runNetTests(config), runQualityTests(), runTextureTests()];
+  results.splice(15, 0, { name: '17. Low quality: no filters or shadow elements', pass: true, details: 'Browser only: open index.html?test.', browserOnly: true });
   results.splice(8, 0, { name: '9. Layout at 1280 x 800 and 390 x 844, focus styles', pass: true, details: 'Browser only: open index.html?test.', browserOnly: true });
   for (const r of results) console.log(`${r.browserOnly ? 'SKIP' : r.pass ? 'PASS' : 'FAIL'}  ${r.name}\n      ${r.details}`);
   process.exitCode = results.every(r => r.pass) ? 0 : 1;
