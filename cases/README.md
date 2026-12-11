@@ -41,12 +41,17 @@ Slide-style casebooks are handled too:
 
 If your casebook uses different words, edit the patterns in `HEADINGS` at the top of `js/parser.js`.
 
-## Tag a case
+## Start a case
 
-Some things aren't in the PDF text, so you set them once per case. The form opens the first time you
-start an untagged case, and **Tags** in the case list reopens it.
+**Start a random case** picks a case you haven't done yet (within any filters you set) and starts it
+right away. **Start** on a row starts that case. No tagging is needed first.
 
-- **Difficulty, math, creativity**: 1 to 3 each. Required.
+## Tag a case (optional)
+
+Some things aren't in the PDF text. **Tags** in the case list lets you set them whenever you like.
+Untagged figures follow what the casebook marks as given on request.
+
+- **Difficulty, math, creativity**: 1 to 3 each, used by the filters.
 - **Numbers given on request**: tick each figure the interviewer hands over only when asked (the gray
   rows in most casebooks). During the case these appear only when you ask for them by name. Figures
   you leave unticked stay hidden until the debrief. Values are blurred in the form; tick *Show the

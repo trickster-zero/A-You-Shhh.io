@@ -543,11 +543,14 @@ function renderLibrary() {
 
     h('section', { class: 'panel', 'aria-labelledby': 'pick-title' }, [
       h('h2', { class: 'display', id: 'pick-title' }, 'Pick a case'),
+      lib.length ? h('div', { class: 'quick-start' }, [
+        btn('Start a random case', () => randomCase(filtered, progress), { class: 'btn btn-primary btn-big', disabled: !filtered.length }),
+        h('p', { class: 'field-note' }, 'Picks a case you haven’t done yet, from all cases or the filters below, and starts it right away.')
+      ]) : null,
       lib.length ? h('div', { class: 'filters' }, [
         sel('f-industry', 'Industry', 'industry', uniq('industry').map(x => [x, x])),
         sel('f-type', 'Type', 'type', uniq('type').map(x => [x, x])),
         sel('f-diff', 'Difficulty', 'difficulty', [['1', '1'], ['2', '2'], ['3', '3'], ['untagged', 'Untagged']]),
-        h('div', { class: 'field' }, [h('span', { class: 'label-like', 'aria-hidden': 'true' }, ' '), btn('Random case', () => randomCase(filtered, progress), { class: 'btn btn-primary', disabled: !filtered.length })])
       ]) : null,
       lib.length ? h('div', { class: 'grid-2 settings' }, [
         h('div', { class: 'field' }, [h('label', { for: 'mode' }, 'Mode'), mode]),
@@ -672,9 +675,9 @@ function randomCase(filtered, progress) {
 function startCase(id) {
   const c = app.store.getCase(id);
   if (!c) return;
-  const req = engine.tagRequest(c, app.store.tags(id));
-  if (req.needed) renderTagForm(c, { then: () => beginSession(id), required: req });
-  else beginSession(id);
+  // Tags are optional: a case starts straight away, and Tags in the list sets them when you want to.
+  // Untagged figures use what the casebook marks as given on request.
+  beginSession(id);
 }
 
 function renderTagForm(c, { then, required = null }) {
@@ -682,7 +685,7 @@ function renderTagForm(c, { then, required = null }) {
   const level = (name, label, labels, value) => h('fieldset', { class: 'levels' }, [
     h('legend', {}, label),
     ...[1, 2, 3].map(n => h('label', { class: 'check' }, [
-      h('input', { type: 'radio', name, value: String(n), required: true, checked: value === n ? true : null }),
+      h('input', { type: 'radio', name, value: String(n), checked: value === n ? true : null }),
       `${n} · ${labels[n - 1]}`
     ]))
   ]);
@@ -699,7 +702,7 @@ function renderTagForm(c, { then, required = null }) {
       const exhibits = {};
       for (const ex of c.exhibits) { const d = String(fd.get(`ex-${ex.n}`) || '').trim(); if (d) exhibits[ex.n] = d; }
       app.store.setTags(c.id, {
-        difficulty: +fd.get('difficulty'), math: +fd.get('math'), creativity: +fd.get('creativity'),
+        ...Object.fromEntries(['difficulty', 'math', 'creativity'].filter(k => fd.get(k)).map(k => [k, +fd.get(k)])),
         rows, rowsTagged: true, exhibits, ...(c.recap ? {} : { recap: String(fd.get('recap') || '').trim() })
       });
       then();
@@ -707,7 +710,7 @@ function renderTagForm(c, { then, required = null }) {
   }, [
     h('p', { class: 'eyebrow' }, required ? 'Before you start' : 'Edit tags'),
     h('h1', { class: 'display' }, c.title || 'Untitled case'),
-    h('p', { class: 'lede' }, "Difficulty, math and creativity aren't in the PDF, so you set them once. They're saved on this device."),
+    h('p', { class: 'lede' }, "All optional. Difficulty, math and creativity aren't in the PDF, so you can set them here to filter cases later. They're saved on this device."),
     h('div', { class: 'grid-3' }, [
       level('difficulty', 'Difficulty', ['Easy', 'Medium', 'Hard'], t.difficulty ?? c.difficulty),
       level('math', 'Math', ['Light', 'Moderate', 'Heavy'], t.math ?? c.tags?.math),
