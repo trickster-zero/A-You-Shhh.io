@@ -1,10 +1,10 @@
 // UI wiring only. Rules live in engine.js, parsing in parser.js, storage in store.js.
 // During a session the page is built only from engine.view(), so it can't show anything early.
-import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261123b';
-import { parseCasebook } from './parser.js?v=20261123b';
-import * as engine from './engine.js?v=20261123b';
-import { createStore } from './store.js?v=20261123b';
-import { createSpeech } from './speech.js?v=20261123b';
+import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261211a';
+import { parseCasebook } from './parser.js?v=20261211a';
+import * as engine from './engine.js?v=20261211a';
+import { createStore } from './store.js?v=20261211a';
+import { createSpeech } from './speech.js?v=20261211a';
 
 /* ======================= DOM helpers ======================= */
 export function h(tag, attrs = {}, kids = []) {
@@ -33,7 +33,9 @@ function textForm({ id, label, multiline = false, submit, onSubmit, note, primar
       e.preventDefault();
       const t = field.value.trim();
       if (!t) { field.focus(); return; }
+      field.dataset.sent = '1';   // tells the re-render not to keep this text as a draft
       onSubmit(t);
+      delete field.dataset.sent;
     }
   }, [
     h('label', { for: id }, label),
@@ -49,29 +51,36 @@ function textForm({ id, label, multiline = false, submit, onSubmit, note, primar
 /* ======================= Session view (pure render of engine.view) ======================= */
 const KIND_LABEL = { hint: 'Hint', data: 'Data', fact: 'Clarification', transition: 'Transition', recommendation: 'Recommendation', behavioral: 'Behavioral', question: 'Question', prompt: 'Prompt' };
 
-/** Builds the session screen from a view object. Handlers are optional, so tests can render without wiring. */
-export function renderView(v, on = {}) {
+/**
+ * Builds the session screen from a view object. Handlers are optional, so tests can render without wiring.
+ * ui holds screen-only state the engine doesn't care about: which material tab is open and the scratch notes.
+ */
+export function renderView(v, on = {}, ui = {}) {
   const ended = v.stage === 'done' || v.stage === 'skipped';
   const meta = [[v.case.industry, v.case.type].filter(Boolean).join(' | '), v.case.caseNumber && `Case ${v.case.caseNumber}`, v.case.difficulty && `Difficulty ${v.case.difficulty}`, v.mode === 'practice' ? 'Practice mode' : 'Study mode'].filter(Boolean);
 
   const root = h('section', { class: 'session', 'aria-labelledby': 'session-title' }, [
     h('header', { class: 'session-head' }, [
-      h('p', { class: 'eyebrow' }, meta.join(' · ')),
-      h('h1', { class: 'display', id: 'session-title' }, v.case.title || 'Untitled case'),
-      trail(v),
+      h('div', { class: 'head-title' }, [
+        h('p', { class: 'eyebrow' }, meta.join(' · ')),
+        h('h1', { class: 'display', id: 'session-title' }, v.case.title || 'Untitled case')
+      ]),
       h('div', { class: 'head-actions' }, [
         ended ? null : btn('Skip case', () => on.skip?.(), { class: 'btn btn-quiet', title: 'Reveals everything and records no score' }),
         btn(ended ? 'Back to cases' : 'Leave case', () => on.exit?.(), { class: 'btn btn-quiet' })
-      ])
+      ]),
+      trail(v)
     ])
   ]);
 
+  const mat = material(v, on, ui);
   const transcript = h('ol', { class: 'transcript', 'aria-live': 'polite', 'aria-label': 'Interview transcript' }, v.log.map(entry => {
     if (entry.kind === 'exhibit') {
-      return h('li', { class: 'msg msg-exhibit' }, h('figure', { class: 'exhibit', 'data-n': entry.n, 'data-page': entry.page ?? '' }, [
-        h('div', { class: 'exhibit-img' }, entry.page ? `Loading page ${entry.page}…` : 'No page was found for this exhibit.'),
-        h('figcaption', {}, [h('strong', {}, `Exhibit ${entry.n}`), entry.page ? ` · PDF page ${entry.page}` : '', entry.text ? `. ${entry.text}` : ''])
-      ]));
+      return h('li', { class: 'msg msg-exhibit' }, [
+        h('p', { class: 'who' }, 'Interviewer · Exhibit'),
+        h('p', { class: 'msg-text' }, `Here is Exhibit ${entry.n}.${entry.text ? ` ${entry.text}` : ''}`),
+        btn(`View Exhibit ${entry.n}`, () => mat.select(`ex-${entry.n}`, true), { class: 'btn btn-quiet btn-small' })
+      ]);
     }
     const mine = entry.who === 'you';
     return h('li', { class: `msg ${mine ? 'msg-you' : 'msg-interviewer'} kind-${entry.kind}` }, [
@@ -81,8 +90,11 @@ export function renderView(v, on = {}) {
   }));
 
   root.append(h('div', { class: 'session-body' }, [
-    h('div', { class: 'transcript-wrap' }, transcript),
-    h('div', { class: 'controls' }, controls(v, on))
+    mat.el,
+    h('div', { class: 'conversation' }, [
+      h('div', { class: 'transcript-wrap' }, transcript),
+      h('div', { class: 'controls' }, controls(v, on))
+    ])
   ]));
 
   if (v.debrief && !ended) root.append(rubric(v, on));
@@ -90,6 +102,82 @@ export function renderView(v, on = {}) {
   if (v.reveal) root.append(revealPanel(v));
   if (v.stage === 'done') root.append(rubric(v, on, true));
   return root;
+}
+
+/* The material pane: what you'd have on the desk in a real interview. Case facts so far, each exhibit, and scratch paper. */
+const FACT_KINDS = new Set(['prompt', 'question', 'fact', 'data']);
+function material(v, on, ui) {
+  const facts = v.log.filter(e => e.who === 'interviewer' && FACT_KINDS.has(e.kind));
+  const tabs = [
+    { id: 'facts', label: 'Case facts' },
+    ...v.exhibits.map(e => ({ id: `ex-${e.n}`, label: `Exhibit ${e.n}`, ex: e })),
+    { id: 'notes', label: 'Notes' }
+  ];
+  let current = tabs.some(t => t.id === ui.tab) ? ui.tab : 'facts';
+
+  const panelFor = t => {
+    if (t.id === 'facts') {
+      return facts.length ? h('ol', { class: 'fact-list' }, facts.map(e => h('li', { class: `fact kind-${e.kind}` }, [
+        h('p', { class: 'who' }, KIND_LABEL[e.kind] || 'Interviewer'),
+        h('p', { class: 'msg-text' }, e.text)
+      ]))) : h('p', { class: 'empty' }, 'Nothing yet.');
+    }
+    if (t.id === 'notes') {
+      const pad = h('textarea', { id: 'scratch', class: 'scratch', spellcheck: 'false', 'aria-label': 'Notes for this case', placeholder: 'Framework sketch, math, numbers you were given…', value: ui.notes || '' });
+      pad.addEventListener('input', () => on.notes?.(pad.value));
+      return h('div', { class: 'notes' }, [pad, h('p', { class: 'field-note' }, 'Saved on this device for this case.')]);
+    }
+    const e = t.ex;
+    const fig = h('figure', { class: 'exhibit fit-width', 'data-n': e.n, 'data-page': e.page ?? '' }, [
+      h('div', { class: 'exhibit-tools' }, [
+        h('span', { class: 'exhibit-name' }, [h('strong', {}, `Exhibit ${e.n}`), e.page ? ` · PDF page ${e.page}` : '']),
+        btn('Fit height', () => { const w = fig.classList.toggle('fit-width'); fitBtn.textContent = w ? 'Fit height' : 'Fit width'; }, { class: 'btn btn-quiet btn-small' }),
+        btn('Full screen', () => on.expand?.(e.n), { class: 'btn btn-small btn-primary', disabled: e.page ? null : true })
+      ]),
+      h('div', { class: 'exhibit-img' }, e.page ? `Loading page ${e.page}…` : 'No page was found for this exhibit.'),
+      e.description ? h('figcaption', {}, e.description) : null
+    ]);
+    const fitBtn = fig.querySelector('.exhibit-tools .btn');
+    return fig;
+  };
+
+  const tabEls = new Map();
+  const panels = new Map();
+  const el = h('aside', { class: 'material', 'aria-label': 'Case material' });
+  const list = h('div', { class: 'mat-tabs', role: 'tablist', 'aria-label': 'Case material' });
+  for (const t of tabs) {
+    const tab = h('button', { type: 'button', role: 'tab', id: `tab-${t.id}`, class: 'mat-tab', 'aria-controls': `panel-${t.id}` }, t.label);
+    tab.addEventListener('click', () => select(t.id));
+    tab.addEventListener('keydown', e => {
+      const i = tabs.findIndex(x => x.id === t.id);
+      const j = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : null;
+      if (j == null) return;
+      e.preventDefault();
+      const next = tabs[(j + tabs.length) % tabs.length].id;
+      select(next);
+      tabEls.get(next).focus();
+    });
+    tabEls.set(t.id, tab);
+    list.append(tab);
+    const panel = h('div', { role: 'tabpanel', id: `panel-${t.id}`, class: 'mat-panel', 'aria-labelledby': `tab-${t.id}` }, panelFor(t));
+    panels.set(t.id, panel);
+  }
+  el.append(list, ...panels.values());
+
+  function select(id, reveal = false) {
+    if (!panels.has(id)) return;
+    current = id;
+    for (const [k, tab] of tabEls) {
+      const on1 = k === id;
+      tab.setAttribute('aria-selected', on1 ? 'true' : 'false');
+      tab.tabIndex = on1 ? 0 : -1;
+      panels.get(k).hidden = !on1;
+    }
+    on.tab?.(id);
+    if (reveal && el.scrollIntoView && globalThis.matchMedia?.('(max-width: 999px)').matches) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  select(current);
+  return { el, select };
 }
 
 function trail(v) {
@@ -235,14 +323,18 @@ function boot() {
   });
   app.speech.setRate(settings.rate);
   app.speech.setEnabled(settings.readAloud);
-  window.addEventListener('pagehide', () => app.speech.stop());
+  window.addEventListener('pagehide', () => { app.speech.stop(); clearTimeout(app.notesTimer); saveNotes(); });
   renderLibrary();
 }
 
 /* ---------- library ---------- */
 function renderLibrary() {
+  if (app.session) { clearTimeout(app.notesTimer); saveNotes(); }
   app.session = null;
   app.speech?.stop();
+  closeViewer();
+  main.classList.remove('wrap-wide');
+  document.body.classList.remove('in-session');
   const { store } = app;
   const settings = store.settings();
   const lib = store.library();
@@ -494,6 +586,8 @@ function renderTagForm(c, { then, required = null }) {
       btn('Cancel', renderLibrary, { class: 'btn btn-quiet' })
     ])
   ]);
+  main.classList.remove('wrap-wide');
+  document.body.classList.remove('in-session');
   main.replaceChildren(form);
   form.querySelector('input[name="difficulty"]')?.focus();
 }
@@ -502,7 +596,7 @@ function renderTagForm(c, { then, required = null }) {
 function beginSession(id) {
   const c = engine.applyTags(app.store.getCase(id), app.store.tags(id));
   const { state, out } = engine.start(c, { mode: app.store.settings().mode, at: now() });
-  app.session = { c, state };
+  app.session = { c, state, tab: 'facts', seenExhibits: 0, notes: app.store.notes(id) };
   renderSession();
   speakAll(out);
 }
@@ -538,19 +632,39 @@ const handlers = {
   reveal: () => act('reveal'),
   finish: () => act('finish'),
   skip: () => act('skip'),
-  exit: () => renderLibrary()
+  exit: () => renderLibrary(),
+  tab: id => { if (app.session) app.session.tab = id; },
+  notes: text => { if (!app.session) return; app.session.notes = text; clearTimeout(app.notesTimer); app.notesTimer = setTimeout(() => saveNotes(), 400); },
+  expand: n => openViewer(n)
 };
 
+function saveNotes() {
+  const s = app.session;
+  if (!s) return;
+  try { app.store.setNotes(s.c.id, s.notes); } catch (err) { announce(err.message, true); }
+}
+
 function renderSession() {
-  const { c, state } = app.session;
+  const ses = app.session;
+  const { c, state } = ses;
   const activeId = document.activeElement?.id;
+  // Keep half-typed text (an answer you were drafting while you asked for data) across the re-render.
+  const drafts = new Map([...main.querySelectorAll('.controls textarea, .controls input[type="text"]')]
+    .filter(f => f.value && !f.dataset.sent).map(f => [f.id, f.value]));
   const v = engine.view(c, state);
-  const view = renderView(v, handlers);
-  main.replaceChildren(speechBar(), view);
+  // A new exhibit opens in the material pane by itself, the way an interviewer slides it across the table.
+  if (v.exhibits.length > ses.seenExhibits) ses.tab = `ex-${v.exhibits.at(-1).n}`;
+  ses.seenExhibits = v.exhibits.length;
+  const view = renderView(v, handlers, { tab: ses.tab, notes: ses.notes });
+  main.classList.add('wrap-wide');
+  document.body.classList.add('in-session');
+  main.replaceChildren(view);
+  view.querySelector('.head-actions')?.prepend(speechBar());
+  for (const [id, val] of drafts) { const f = view.querySelector(`.controls #${CSS.escape(id)}`); if (f && !f.value) f.value = val; }
   const list = view.querySelector('.transcript');
   if (list) list.scrollTop = list.scrollHeight;
   const keep = activeId && document.getElementById(activeId);
-  const target = keep && !keep.disabled && (keep.matches('input[type="checkbox"]') || keep.id === 'ask') ? keep : view.querySelector('[data-primary]') || view.querySelector('#ask') || view.querySelector('.head-actions .btn');
+  const target = keep && !keep.disabled && (keep.matches('input[type="checkbox"]') || keep.id === 'ask') ? keep : view.querySelector('[data-primary]') || view.querySelector('#ask') || view.querySelector('.head-actions > .btn');
   target?.focus();
   fillExhibits(view, c);
 }
@@ -596,22 +710,66 @@ async function fillExhibits(root, c) {
     const page = +fig.dataset.page;
     const box = fig.querySelector('.exhibit-img');
     if (!page) continue;
-    const key = `${c.source?.id}:${page}`;
     try {
-      let url = app.exhibits.get(key);
-      if (!url) {
-        const bytes = await recallPdf(c.source?.id);
-        if (!bytes) { box.replaceChildren(reopenPrompt(c)); continue; }
-        const doc = await openPdf(c.source.id, bytes);
-        url = await renderPageImage(doc, page, 900);
-        app.exhibits.set(key, url);
-      }
+      const url = await exhibitUrl(c, page);
+      if (!url) { box.replaceChildren(reopenPrompt(c)); continue; }
       if (!box.isConnected) return;
-      box.replaceChildren(h('img', { src: url, alt: `Exhibit ${fig.dataset.n}, page ${page} of ${c.source?.name || 'the imported PDF'}` }));
+      box.replaceChildren(h('img', { src: url, alt: `Exhibit ${fig.dataset.n}, page ${page} of ${c.source?.name || 'the imported PDF'}`, title: 'Click for full screen', onclick: () => openViewer(+fig.dataset.n) }));
     } catch (err) {
       box.textContent = `Couldn't show page ${page}: ${err.message}`;
     }
   }
+}
+
+/** Renders a PDF page once, sharp enough for a full screen, and caches it. Null when the PDF isn't on this device. */
+async function exhibitUrl(c, page) {
+  const key = `${c.source?.id}:${page}`;
+  let url = app.exhibits.get(key);
+  if (url) return url;
+  const bytes = await recallPdf(c.source?.id);
+  if (!bytes) return null;
+  const doc = await openPdf(c.source.id, bytes);
+  url = await renderPageImage(doc, page, Math.max(1600, globalThis.screen?.width || 0));
+  app.exhibits.set(key, url);
+  return url;
+}
+
+/* Full-screen exhibit viewer. Esc closes; arrow keys move between the exhibits shown so far. */
+function closeViewer() { app.viewer?.close(); app.viewer?.remove(); app.viewer = null; }
+
+function openViewer(n) {
+  const ses = app.session;
+  if (!ses) return;
+  const shown = engine.view(ses.c, ses.state).exhibits.filter(e => e.page);
+  let i = Math.max(0, shown.findIndex(e => e.n === n));
+  closeViewer();
+  const img = h('img', { alt: '' });
+  const title = h('p', { class: 'viewer-title' });
+  const stage = h('div', { class: 'viewer-stage fit' }, img);
+  const sizeBtn = btn('Actual size', () => { const fit = stage.classList.toggle('fit'); sizeBtn.textContent = fit ? 'Actual size' : 'Fit to screen'; }, { class: 'btn btn-quiet btn-small' });
+  const prev = btn('Previous', () => go(-1), { class: 'btn btn-quiet btn-small', 'aria-label': 'Previous exhibit' });
+  const next = btn('Next', () => go(1), { class: 'btn btn-quiet btn-small', 'aria-label': 'Next exhibit' });
+  const dlg = h('dialog', { class: 'viewer', 'aria-label': 'Exhibit, full screen' }, [
+    h('div', { class: 'viewer-bar' }, [title, shown.length > 1 ? prev : null, shown.length > 1 ? next : null, sizeBtn, btn('Close', closeViewer, { class: 'btn btn-primary btn-small' })]),
+    stage
+  ]);
+  dlg.addEventListener('close', () => { if (app.viewer === dlg) { dlg.remove(); app.viewer = null; } });
+  dlg.addEventListener('keydown', e => {
+    if (e.target.closest('button') && (e.key === 'Enter' || e.key === ' ')) return;
+    if (e.key === 'ArrowRight') { e.preventDefault(); go(1); }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); }
+  });
+  async function show() {
+    const e = shown[i];
+    title.textContent = `Exhibit ${e.n} · ${i + 1} of ${shown.length}`;
+    img.alt = `Exhibit ${e.n}, page ${e.page} of ${ses.c.source?.name || 'the imported PDF'}`;
+    try { img.src = (await exhibitUrl(ses.c, e.page)) || ''; } catch { img.removeAttribute('src'); }
+  }
+  function go(d) { if (shown.length < 2) return; i = (i + d + shown.length) % shown.length; show(); }
+  document.body.append(dlg);
+  app.viewer = dlg;
+  dlg.showModal();
+  show();
 }
 
 function reopenPrompt(c) {
@@ -632,7 +790,7 @@ function reopenPrompt(c) {
 /* ---------- ?test ---------- */
 async function runBrowserTests() {
   main.replaceChildren(h('p', { class: 'loading' }, 'Running tests…'));
-  const { runTests } = await import('../tests/tests.js?v=20261123b');
+  const { runTests } = await import('../tests/tests.js?v=20261211a');
   const results = await runTests({ render: v => renderView(v, {}) });
   const passed = results.filter(r => r.pass).length;
   main.replaceChildren(

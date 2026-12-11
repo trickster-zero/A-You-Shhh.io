@@ -5,7 +5,8 @@ const KEYS = {
   library: 'case-practice:library:v1',
   tags: 'case-practice:tags:v1',
   progress: 'case-practice:progress:v1',
-  settings: 'case-practice:settings:v1'
+  settings: 'case-practice:settings:v1',
+  notes: 'case-practice:notes:v1'
 };
 export const EXPORT_FORMAT = 'case-practice-progress';
 
@@ -46,7 +47,10 @@ export function createStore(storage = defaultStorage()) {
       write(KEYS.library, [...kept.filter(c => !ids.has(c.id)), ...cases]);
       return cases.length;
     },
-    removeCase(id) { write(KEYS.library, read(KEYS.library, []).filter(c => c.id !== id)); },
+    removeCase(id) {
+      write(KEYS.library, read(KEYS.library, []).filter(c => c.id !== id));
+      const n = read(KEYS.notes, {}); if (id in n) { delete n[id]; write(KEYS.notes, n); }
+    },
 
     /* tags */
     tags: id => read(KEYS.tags, {})[id] || {},
@@ -78,6 +82,10 @@ export function createStore(storage = defaultStorage()) {
       write(KEYS.progress, all);
       return added;
     },
+
+    /* scratch notes, one pad per case */
+    notes: id => read(KEYS.notes, {})[id] || '',
+    setNotes(id, text) { const all = read(KEYS.notes, {}); if (text) all[id] = text; else delete all[id]; write(KEYS.notes, all); },
 
     /* settings */
     settings: () => ({ mode: 'practice', readAloud: true, rate: 1, sideColumn: 'auto', ...read(KEYS.settings, {}) }),

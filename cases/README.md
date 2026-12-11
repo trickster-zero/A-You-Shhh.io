@@ -57,6 +57,18 @@ start an untagged case, and **Tags** in the case list reopens it.
 ## During a case
 
 Intro → framework → each question → behavioral (optional) → recommendation → debrief.
+
+The screen is split in two. The left pane holds the case material and gets most of the width:
+
+- **Case facts**: the prompt, the questions, and every clarification and number you've been given so far,
+  so you don't have to scroll the conversation to find them.
+- **Exhibit tabs**: each exhibit opens here, at the full width of the pane, as soon as the interviewer shows it.
+  **Fit height** shows the whole page at once; **Full screen** (or clicking the page) fills the window.
+  In full screen, the arrow keys move between exhibits and Esc closes.
+- **Notes**: a scratch pad for your structure and math, saved on this device for each case.
+
+The right pane is the conversation: the transcript, and below it the box for your next question or answer.
+Text you're typing there is kept if you ask for data or a hint before you submit it.
 Type clarifying questions and data requests; anything not in the case gets
 "That isn't in the case materials." In practice mode each hint costs 1 point. **Skip case** reveals
 everything and records no score.
