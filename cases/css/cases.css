@@ -175,6 +175,32 @@ legend { padding: 0 6px; color: var(--wood); }
 .hint-block { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .step-label { color: var(--wood); font-size: 0.9rem; }
 
+/* framework builder */
+.fw-builder { display: flex; flex-direction: column; gap: 12px; }
+.fw-buckets { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; align-items: start; }
+.fw-bucket { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-top: 2px solid var(--wood); border-radius: var(--radius); background: rgba(17, 24, 32, 0.7); }
+.fw-head { display: flex; align-items: center; gap: 6px; }
+.fw-num { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 999px; background: var(--wood); color: var(--night); font-size: 0.75rem; font-weight: 500; }
+.fw-builder input.fw-title { font-weight: 500; min-height: 38px; }
+.fw-lines { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.fw-line-row { display: flex; gap: 4px; align-items: center; }
+.fw-builder input.fw-line { min-height: 36px; padding: 6px 9px; font-size: 0.9rem; }
+.btn-icon { min-height: 32px; min-width: 32px; padding: 0 8px; font-size: 1rem; line-height: 1; flex: none; }
+.fw-add-line { align-self: flex-start; }
+.fw-title-ro { font-family: var(--display); font-weight: 400; font-size: 1.2rem; color: var(--wood); }
+.fw-lines-ro { margin-left: 18px; }
+
+/* recordings */
+.rec-block { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.rec-live { display: inline-flex; align-items: center; gap: 8px; color: var(--bad); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+.rec-dot { width: 10px; height: 10px; border-radius: 999px; background: var(--bad); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.3; } }
+.rec-list { list-style: none; display: flex; flex-direction: column; gap: 10px; }
+.rec-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.rec-list audio { height: 36px; max-width: 100%; flex: 1 1 220px; }
+.rec-meta { flex-basis: 100%; font-size: 0.8rem; color: var(--muted); }
+.rec-meta strong { color: var(--ink); font-weight: 500; }
+
 /* Wide screens: two panes that fill the window and scroll on their own, so nothing pushes the exhibit off screen. */
 @media (min-width: 1000px) {
   .session-body { grid-template-columns: minmax(0, 1.55fr) minmax(340px, 1fr); height: max(560px, calc(100vh - 190px)); }

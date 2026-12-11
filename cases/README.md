@@ -65,6 +65,9 @@ The screen is split in two. The left pane holds the case material and gets most 
 - **Exhibit tabs**: each exhibit opens here, at the full width of the pane, as soon as the interviewer shows it.
   **Fit height** shows the whole page at once; **Full screen** (or clicking the page) fills the window.
   In full screen, the arrow keys move between exhibits and Esc closes.
+- **Framework builder**: opens by itself at the framework step. **+ Add bucket** adds a bucket with three
+  blank lines; **+ Add line** (or Enter on the last line) adds more, and × removes a line or bucket.
+  **Share framework** sends it as a numbered list. After that it stays here as **Your framework**.
 - **Notes**: a scratch pad for your structure and math, saved on this device for each case.
 
 The right pane is the conversation: the transcript, and below it the box for your next question or answer.
@@ -73,13 +76,20 @@ Type clarifying questions and data requests; anything not in the case gets
 "That isn't in the case materials." In practice mode each hint costs 1 point. **Skip case** reveals
 everything and records no score.
 
+## Recording
+
+At the framework and recommendation steps you can record yourself saying it out loud. The browser asks
+for the microphone the first time. Recordings are kept on this device: play or download them right
+there, after the case, or any time under **Your recordings** on the main page. Sharing your framework or
+recommendation stops a recording that's still running and saves it.
+
 ## Your data
 
 - Cases, tags and progress live in this browser's localStorage. The PDF itself is kept in IndexedDB
   so exhibit pages can be drawn later. Nothing is uploaded.
 - **Export progress** saves a JSON file with case IDs, completed or skipped status, scores and dates.
   It contains no case text. **Import progress** merges a saved file back in.
-- **Delete all case data** clears everything from this browser.
+- **Delete all case data** clears everything from this browser, recordings included.
 
 ## Tests
 

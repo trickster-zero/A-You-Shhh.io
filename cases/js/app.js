@@ -1,10 +1,11 @@
 // UI wiring only. Rules live in engine.js, parsing in parser.js, storage in store.js.
 // During a session the page is built only from engine.view(), so it can't show anything early.
-import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261211a';
-import { parseCasebook } from './parser.js?v=20261211a';
-import * as engine from './engine.js?v=20261211a';
-import { createStore } from './store.js?v=20261211a';
-import { createSpeech } from './speech.js?v=20261211a';
+import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261211b';
+import { parseCasebook } from './parser.js?v=20261211b';
+import * as engine from './engine.js?v=20261211b';
+import { createStore } from './store.js?v=20261211b';
+import { createSpeech } from './speech.js?v=20261211b';
+import { recordingSupported, startRecording, listRecordings, deleteRecording, forgetRecordings, fileNameFor } from './recorder.js?v=20261211b';
 
 /* ======================= DOM helpers ======================= */
 export function h(tag, attrs = {}, kids = []) {
@@ -93,7 +94,7 @@ export function renderView(v, on = {}, ui = {}) {
     mat.el,
     h('div', { class: 'conversation' }, [
       h('div', { class: 'transcript-wrap' }, transcript),
-      h('div', { class: 'controls' }, controls(v, on))
+      h('div', { class: 'controls' }, controls(v, on, ui))
     ])
   ]));
 
@@ -108,8 +109,11 @@ export function renderView(v, on = {}, ui = {}) {
 const FACT_KINDS = new Set(['prompt', 'question', 'fact', 'data']);
 function material(v, on, ui) {
   const facts = v.log.filter(e => e.who === 'interviewer' && FACT_KINDS.has(e.kind));
+  const fwOpen = v.stage === 'framework';
+  const showFw = ui.framework && (fwOpen || frameworkText(ui.framework));
   const tabs = [
     { id: 'facts', label: 'Case facts' },
+    ...(showFw ? [{ id: 'framework', label: fwOpen ? 'Framework builder' : 'Your framework' }] : []),
     ...v.exhibits.map(e => ({ id: `ex-${e.n}`, label: `Exhibit ${e.n}`, ex: e })),
     { id: 'notes', label: 'Notes' }
   ];
@@ -122,6 +126,7 @@ function material(v, on, ui) {
         h('p', { class: 'msg-text' }, e.text)
       ]))) : h('p', { class: 'empty' }, 'Nothing yet.');
     }
+    if (t.id === 'framework') return frameworkBuilder(ui.framework, { editable: fwOpen, onChange: () => on.fwChange?.() });
     if (t.id === 'notes') {
       const pad = h('textarea', { id: 'scratch', class: 'scratch', spellcheck: 'false', 'aria-label': 'Notes for this case', placeholder: 'Framework sketch, math, numbers you were given…', value: ui.notes || '' });
       pad.addEventListener('input', () => on.notes?.(pad.value));
@@ -192,7 +197,7 @@ function trail(v) {
   }, names[i])));
 }
 
-function controls(v, on) {
+function controls(v, on, ui = {}) {
   switch (v.stage) {
     case 'intro':
       return [
@@ -201,7 +206,8 @@ function controls(v, on) {
       ];
     case 'framework':
       return [
-        textForm({ id: 'framework', label: 'Your framework', multiline: true, submit: 'Share framework', onSubmit: t => on.submitFramework?.(t), primary: true, note: 'Ctrl+Enter or ⌘+Enter also submits.' }),
+        frameworkForm(on, ui),
+        recBlock('framework', on, ui),
         hintBlock(v, v.framework.hintAvailable, 'Framework hint', () => on.hint?.()),
         textForm({ id: 'ask', label: 'Ask a clarifying question', submit: 'Ask', onSubmit: t => on.ask?.(t) })
       ];
@@ -222,16 +228,139 @@ function controls(v, on) {
         h('div', { class: 'row' }, btn('Skip the behavioral question', () => on.skipBehavioral?.(), { class: 'btn btn-quiet' }))
       ];
     case 'recommendation':
-      return [textForm({ id: 'recommendation', label: 'Your recommendation', multiline: true, submit: 'Give recommendation', onSubmit: t => on.submitRecommendation?.(t), primary: true })];
+      return [
+        textForm({ id: 'recommendation', label: 'Your recommendation', multiline: true, submit: 'Give recommendation', onSubmit: t => on.submitRecommendation?.(t), primary: true, note: 'You can also say it out loud and record it below. Type at least a line so it can be scored.' }),
+        recBlock('recommendation', on, ui)
+      ];
     case 'debrief':
-      return [h('p', { class: 'step-label' }, 'Score each question below, then reveal the answers.')];
+      return [h('p', { class: 'step-label' }, 'Score each question below, then reveal the answers.'), recList(ui)];
     case 'reveal':
-      return [h('p', { class: 'step-label' }, 'Answers revealed. Adjust your scores if needed, then save.')];
+      return [h('p', { class: 'step-label' }, 'Answers revealed. Adjust your scores if needed, then save.'), recList(ui)];
     case 'skipped':
-      return [h('p', { class: 'step-label' }, 'Case skipped. No score was recorded. Everything is shown below.')];
+      return [h('p', { class: 'step-label' }, 'Case skipped. No score was recorded. Everything is shown below.'), recList(ui)];
+    case 'done':
+      return [recList(ui)];
     default:
       return [];
   }
+}
+
+/* ---------- framework builder: buckets you add, each with a few lines under it ---------- */
+export const newBucket = (lines = 3) => ({ title: '', lines: Array.from({ length: lines }, () => '') });
+export const newFramework = () => ({ buckets: [newBucket(), newBucket()] });
+
+/** The framework as plain text, the way you'd say it: each bucket, then its points. Empty buckets and lines are left out. */
+export function frameworkText(fw) {
+  return (fw?.buckets || [])
+    .map(b => ({ title: b.title.trim(), lines: b.lines.map(l => l.trim()).filter(Boolean) }))
+    .filter(b => b.title || b.lines.length)
+    .map((b, i) => [`${i + 1}. ${b.title || 'Untitled bucket'}`, ...b.lines.map(l => `   - ${l}`)].join('\n'))
+    .join('\n');
+}
+
+function frameworkBuilder(fw, { editable, onChange }) {
+  const box = h('div', { class: `fw-builder${editable ? '' : ' is-locked'}` });
+  const draw = focusSel => {
+    if (!editable) {
+      box.replaceChildren(frameworkText(fw)
+        ? h('div', { class: 'fw-buckets' }, fw.buckets.filter(b => b.title.trim() || b.lines.some(l => l.trim())).map(b => h('section', { class: 'fw-bucket' }, [
+            h('h3', { class: 'fw-title-ro' }, b.title.trim() || 'Untitled bucket'),
+            h('ul', { class: 'fw-lines-ro' }, b.lines.filter(l => l.trim()).map(l => h('li', {}, l)))
+          ])))
+        : h('p', { class: 'empty' }, 'No framework was built.'));
+      return;
+    }
+    const buckets = fw.buckets.map((b, bi) => {
+      const title = h('input', { type: 'text', class: 'fw-title', id: `fw-t-${bi}`, value: b.title, autocomplete: 'off', placeholder: bi === 0 ? 'Bucket, e.g. Revenue' : 'Bucket', 'aria-label': `Bucket ${bi + 1} name`, 'data-primary': bi === 0 && !b.title ? '1' : null });
+      title.addEventListener('input', () => { b.title = title.value; onChange(); });
+      title.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); box.querySelector(`#fw-l-${bi}-0`)?.focus(); } });
+      const lines = b.lines.map((l, li) => {
+        const inp = h('input', { type: 'text', class: 'fw-line', id: `fw-l-${bi}-${li}`, value: l, autocomplete: 'off', placeholder: 'Point', 'aria-label': `Bucket ${bi + 1}, line ${li + 1}` });
+        inp.addEventListener('input', () => { b.lines[li] = inp.value; onChange(); });
+        inp.addEventListener('keydown', e => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          const next = box.querySelector(`#fw-l-${bi}-${li + 1}`);
+          if (next) return next.focus();
+          b.lines.push(''); onChange(); draw(`#fw-l-${bi}-${li + 1}`);
+        });
+        return h('li', { class: 'fw-line-row' }, [inp,
+          btn('×', () => { b.lines.splice(li, 1); if (!b.lines.length) b.lines.push(''); onChange(); draw(`#fw-l-${bi}-${Math.max(0, li - 1)}`); },
+            { class: 'btn btn-quiet btn-icon', 'aria-label': `Remove line ${li + 1} of bucket ${bi + 1}`, title: 'Remove line' })]);
+      });
+      return h('section', { class: 'fw-bucket' }, [
+        h('div', { class: 'fw-head' }, [
+          h('span', { class: 'fw-num', 'aria-hidden': 'true' }, String(bi + 1)), title,
+          btn('×', () => { fw.buckets.splice(bi, 1); onChange(); draw('.fw-add'); }, { class: 'btn btn-quiet btn-icon', 'aria-label': `Remove bucket ${bi + 1}`, title: 'Remove bucket' })
+        ]),
+        h('ol', { class: 'fw-lines' }, lines),
+        btn('+ Add line', () => { b.lines.push(''); onChange(); draw(`#fw-l-${bi}-${b.lines.length - 1}`); }, { class: 'btn btn-quiet btn-small fw-add-line' })
+      ]);
+    });
+    box.replaceChildren(
+      h('p', { class: 'field-note' }, 'Add a bucket for each part of your structure and list the points under it. Enter moves to the next line or adds one.'),
+      h('div', { class: 'fw-buckets' }, buckets),
+      h('div', { class: 'row' }, [
+        btn('+ Add bucket', () => { fw.buckets.push(newBucket()); onChange(); draw(`#fw-t-${fw.buckets.length - 1}`); }, { class: 'btn btn-primary btn-small fw-add' })
+      ])
+    );
+    if (focusSel) box.querySelector(focusSel)?.focus();
+  };
+  draw();
+  return box;
+}
+
+function frameworkForm(on, ui) {
+  const extra = h('textarea', { id: 'framework', rows: 3, 'aria-describedby': 'fw-note' });
+  const err = h('p', { class: 'status is-error', role: 'alert' });
+  const form = h('form', {
+    class: 'text-form',
+    onsubmit: e => {
+      e.preventDefault();
+      const text = [frameworkText(ui.framework), extra.value.trim()].filter(Boolean).join('\n\n');
+      if (!text) { err.textContent = 'Add at least one bucket or a line of text first.'; return; }
+      extra.dataset.sent = '1';
+      on.submitFramework?.(text);
+      delete extra.dataset.sent;
+    }
+  }, [
+    h('p', { class: 'step-label' }, 'Build your structure in the Framework builder on the left, then share it.'),
+    h('label', { for: 'framework' }, 'Anything else to add (optional)'),
+    h('p', { class: 'field-note', id: 'fw-note' }, 'For example, the hypothesis you want to test first.'),
+    extra, err,
+    h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn btn-primary' }, 'Share framework'))
+  ]);
+  extra.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); form.requestSubmit(); } });
+  return form;
+}
+
+/* ---------- audio recording ---------- */
+const KIND_NAME = { framework: 'framework', recommendation: 'recommendation' };
+const clock = sec => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+
+function recBlock(kind, on, ui) {
+  const r = ui.rec || {};
+  if (!r.supported) return h('p', { class: 'field-note' }, "This browser can't record audio, so recording is off.");
+  const mine = r.active === kind;
+  return h('div', { class: 'rec-block' }, [
+    h('p', { class: 'label-like' }, `Record your ${KIND_NAME[kind]} out loud`),
+    h('div', { class: 'row' }, mine
+      ? [h('span', { class: 'rec-live', role: 'status' }, [h('span', { class: 'rec-dot', 'aria-hidden': 'true' }), 'Recording ', h('span', { id: 'rec-timer' }, clock((Date.now() - r.startedAt) / 1000))]),
+         btn('Stop and save', () => on.recStop?.(), { class: 'btn btn-primary btn-small' })]
+      : [btn(r.busy ? 'Starting…' : `Record ${KIND_NAME[kind]}`, () => on.recStart?.(kind), { class: 'btn btn-quiet btn-small', disabled: r.active || r.busy ? true : null })]),
+    r.error ? h('p', { class: 'status is-error' }, r.error) : null,
+    recList(ui, kind)
+  ]);
+}
+
+function recList(ui, kind = null) {
+  const list = (ui.rec?.list || []).filter(x => !kind || x.kind === kind);
+  if (!list.length) return null;
+  return h('ul', { class: 'rec-list', 'aria-label': 'Your recordings' }, list.map(x => h('li', {}, [
+    h('p', { class: 'rec-meta' }, `${x.kind === 'framework' ? 'Framework' : 'Recommendation'} · ${clock(x.seconds || 0)} · ${new Date(x.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`),
+    h('audio', { controls: true, preload: 'metadata', src: x.url }),
+    h('a', { class: 'btn btn-quiet btn-small', href: x.url, download: x.name }, 'Download')
+  ])));
 }
 
 function hintBlock(v, available, label, onHint) {
@@ -329,7 +458,7 @@ function boot() {
 
 /* ---------- library ---------- */
 function renderLibrary() {
-  if (app.session) { clearTimeout(app.notesTimer); saveNotes(); }
+  if (app.session) { clearTimeout(app.notesTimer); saveNotes(); if (app.session.recorder) stopRecording(); }
   app.session = null;
   app.speech?.stop();
   closeViewer();
@@ -433,6 +562,8 @@ function renderLibrary() {
         : h('p', { class: 'empty' }, 'No cases yet. Import a casebook PDF above to get started.')
     ]),
 
+    recordingsPanel(lib),
+
     h('section', { class: 'panel', 'aria-labelledby': 'history-title' }, [
       h('h2', { class: 'display', id: 'history-title' }, 'Completed and skipped'),
       history.length ? h('ul', { class: 'history' }, history.map(a => {
@@ -449,12 +580,38 @@ function renderLibrary() {
         progressFile,
         btn(app.confirmClear ? 'Click again to delete everything' : 'Delete all case data', async () => {
           if (!app.confirmClear) { app.confirmClear = true; renderLibrary(); document.querySelector('.btn-danger')?.focus(); return; }
-          app.confirmClear = false; store.clearAll(); await forgetPdfs(); app.report = null; renderLibrary(); announce('All case data was deleted from this browser.');
+          app.confirmClear = false; store.clearAll(); await forgetPdfs(); await forgetRecordings(); app.report = null; renderLibrary(); announce('All case data was deleted from this browser.');
         }, { class: 'btn btn-quiet btn-danger' })
       ]),
       h('p', { class: 'field-note' }, 'The export holds case IDs, completed or skipped status, scores and dates. It contains no case text.')
     ])
   );
+}
+
+function recordingsPanel(lib) {
+  if (!recordingSupported()) return null;
+  const body = h('div', {}, h('p', { class: 'empty' }, 'Loading…'));
+  const panel = h('section', { class: 'panel', 'aria-labelledby': 'rec-title' }, [
+    h('h2', { class: 'display', id: 'rec-title' }, 'Your recordings'),
+    h('p', { class: 'field-note' }, 'Framework and recommendation recordings, kept on this device. Download any you want to keep elsewhere.'),
+    body
+  ]);
+  listRecordings().then(list => {
+    if (!list.length) { body.replaceChildren(h('p', { class: 'empty' }, 'No recordings yet. Use Record during the framework or recommendation step.')); return; }
+    body.replaceChildren(h('ul', { class: 'rec-list rec-library' }, list.map(r => {
+      const x = recordingView(r);
+      const title = lib.find(c => c.id === r.caseId)?.title || r.caseTitle || 'Case';
+      return h('li', {}, [
+        h('p', { class: 'rec-meta' }, [h('strong', {}, title), ` · ${r.kind === 'framework' ? 'Framework' : 'Recommendation'} · ${clock(r.seconds || 0)} · ${new Date(r.at).toLocaleString()}`]),
+        h('audio', { controls: true, preload: 'metadata', src: x.url }),
+        h('div', { class: 'row' }, [
+          h('a', { class: 'btn btn-quiet btn-small', href: x.url, download: x.name }, 'Download'),
+          btn('Delete', async () => { await deleteRecording(r.id); urlCache.delete(r.id); renderLibrary(); }, { class: 'btn btn-quiet btn-small btn-danger', 'aria-label': `Delete ${r.kind} recording for ${title}` })
+        ])
+      ]);
+    })));
+  }).catch(() => body.replaceChildren(h('p', { class: 'empty' }, "Recordings couldn't be loaded in this browser.")));
+  return panel;
 }
 
 function announce(text, error = false) {
@@ -596,8 +753,10 @@ function renderTagForm(c, { then, required = null }) {
 function beginSession(id) {
   const c = engine.applyTags(app.store.getCase(id), app.store.tags(id));
   const { state, out } = engine.start(c, { mode: app.store.settings().mode, at: now() });
-  app.session = { c, state, tab: 'facts', seenExhibits: 0, notes: app.store.notes(id) };
+  app.session = { c, state, tab: 'facts', seenExhibits: 0, notes: app.store.notes(id), lastStage: null,
+    framework: newFramework(), rec: { supported: recordingSupported(), active: null, startedAt: 0, list: [], error: '' }, recorder: null };
   renderSession();
+  refreshRecordings();
   speakAll(out);
 }
 
@@ -606,6 +765,7 @@ function act(type, extra = {}) {
   const { c, state } = app.session;
   const { state: next, out } = engine.dispatch(c, state, { type, ...extra, at: now() });
   if (next === state) return;
+  if (app.session.recorder && ['submitFramework', 'submitRecommendation', 'skip'].includes(type)) stopRecording();
   app.session.state = next;
   if (next.stage === 'done' && state.stage !== 'done') {
     app.store.recordAttempt(c.id, { status: 'completed', startedAt: next.startedAt, finishedAt: next.finishedAt, score: engine.score(c, next) });
@@ -635,8 +795,52 @@ const handlers = {
   exit: () => renderLibrary(),
   tab: id => { if (app.session) app.session.tab = id; },
   notes: text => { if (!app.session) return; app.session.notes = text; clearTimeout(app.notesTimer); app.notesTimer = setTimeout(() => saveNotes(), 400); },
-  expand: n => openViewer(n)
+  expand: n => openViewer(n),
+  fwChange: () => {},
+  recStart: kind => beginRecording(kind),
+  recStop: () => stopRecording()
 };
+
+/* ---------- recording controller ---------- */
+const urlCache = new Map();
+function recordingView(r) {
+  if (!urlCache.has(r.id)) urlCache.set(r.id, URL.createObjectURL(r.blob));
+  return { id: r.id, kind: r.kind, at: r.at, seconds: r.seconds, url: urlCache.get(r.id), name: fileNameFor(r) };
+}
+async function refreshRecordings() {
+  const ses = app.session;
+  if (!ses?.rec.supported) return;
+  try { ses.rec.list = (await listRecordings(ses.c.id)).map(recordingView); } catch { ses.rec.list = []; }
+  if (app.session === ses) renderSession();
+}
+async function beginRecording(kind) {
+  const ses = app.session;
+  if (!ses || ses.recorder || ses.rec.busy) return;
+  ses.rec.busy = true; ses.rec.error = '';
+  renderSession();
+  try {
+    ses.recorder = await startRecording({ caseId: ses.c.id, caseTitle: ses.c.title, kind });
+    ses.rec.active = kind; ses.rec.startedAt = ses.recorder.startedAt;
+    clearInterval(app.recTimer);
+    app.recTimer = setInterval(() => {
+      const el = document.getElementById('rec-timer');
+      if (el && ses.rec.active) { const t = Math.floor((Date.now() - ses.rec.startedAt) / 1000); el.textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; }
+    }, 500);
+  } catch (err) {
+    ses.rec.error = err?.name === 'NotAllowedError' ? 'Microphone access was blocked. Allow it in your browser’s site settings and try again.' : (err?.message || 'Recording could not start.');
+  }
+  ses.rec.busy = false;
+  if (app.session === ses) renderSession();
+}
+async function stopRecording() {
+  const ses = app.session;
+  const recorder = ses?.recorder;
+  if (!recorder) return;
+  ses.recorder = null; ses.rec.active = null;
+  clearInterval(app.recTimer);
+  try { await recorder.stop(); } catch (err) { ses.rec.error = `The recording couldn't be saved: ${err?.message || err}`; }
+  if (app.session === ses) { renderSession(); refreshRecordings(); }
+}
 
 function saveNotes() {
   const s = app.session;
@@ -655,7 +859,11 @@ function renderSession() {
   // A new exhibit opens in the material pane by itself, the way an interviewer slides it across the table.
   if (v.exhibits.length > ses.seenExhibits) ses.tab = `ex-${v.exhibits.at(-1).n}`;
   ses.seenExhibits = v.exhibits.length;
-  const view = renderView(v, handlers, { tab: ses.tab, notes: ses.notes });
+  // The framework step opens the builder in the big pane.
+  if (v.stage === 'framework' && ses.lastStage !== 'framework') ses.tab = 'framework';
+  if (ses.lastStage === 'framework' && v.stage !== 'framework' && ses.tab === 'framework') ses.tab = 'facts';
+  ses.lastStage = v.stage;
+  const view = renderView(v, handlers, { tab: ses.tab, notes: ses.notes, framework: ses.framework, rec: ses.rec });
   main.classList.add('wrap-wide');
   document.body.classList.add('in-session');
   main.replaceChildren(view);
@@ -664,7 +872,7 @@ function renderSession() {
   const list = view.querySelector('.transcript');
   if (list) list.scrollTop = list.scrollHeight;
   const keep = activeId && document.getElementById(activeId);
-  const target = keep && !keep.disabled && (keep.matches('input[type="checkbox"]') || keep.id === 'ask') ? keep : view.querySelector('[data-primary]') || view.querySelector('#ask') || view.querySelector('.head-actions > .btn');
+  const target = keep && !keep.disabled && (keep.matches('input[type="checkbox"]') || keep.id === 'ask' || /^fw-/.test(keep.id)) ? keep : view.querySelector('[data-primary]') || view.querySelector('#ask') || view.querySelector('.head-actions > .btn');
   target?.focus();
   fillExhibits(view, c);
 }
@@ -790,7 +998,7 @@ function reopenPrompt(c) {
 /* ---------- ?test ---------- */
 async function runBrowserTests() {
   main.replaceChildren(h('p', { class: 'loading' }, 'Running tests…'));
-  const { runTests } = await import('../tests/tests.js?v=20261211a');
+  const { runTests } = await import('../tests/tests.js?v=20261211b');
   const results = await runTests({ render: v => renderView(v, {}) });
   const passed = results.filter(r => r.pass).length;
   main.replaceChildren(

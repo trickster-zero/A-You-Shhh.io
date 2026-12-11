@@ -1,9 +1,10 @@
 // Tests for the case practice app. Fixtures are fictional and built in code; no PDFs are used.
 // Browser: cases/index.html?test     Node: node cases/tests/tests.js
-import { buildPages } from '../js/pdf-import.js?v=20261211a';
-import { parseCasebook, splitCases, matchByKeywords } from '../js/parser.js?v=20261211a';
-import * as engine from '../js/engine.js?v=20261211a';
-import { createStore, memoryStorage, buildProgressExport } from '../js/store.js?v=20261211a';
+import { buildPages } from '../js/pdf-import.js?v=20261211b';
+import { parseCasebook, splitCases, matchByKeywords } from '../js/parser.js?v=20261211b';
+import * as engine from '../js/engine.js?v=20261211b';
+import { createStore, memoryStorage, buildProgressExport } from '../js/store.js?v=20261211b';
+import { frameworkText, newFramework } from '../js/app.js?v=20261211b';
 
 /* ---------- fictional fixture: a two-column casebook, 3 pages ---------- */
 const W = 612, H = 792;
@@ -294,6 +295,20 @@ export async function runTests({ render = null } = {}) {
     if (a?.firstPage !== 2 || a?.lastPage !== 3 || b?.firstPage !== 5 || b?.lastPage !== 6) problems.push('page range not recorded');
     add('9. Each case is read from its own pages only', !problems.length, problems.length ? problems.join('; ')
       : 'Pages are split first (case 1: pages 2–3, case 2: pages 5–6). Front matter, the feedback form and the cover page between cases belong to no case, and no text crosses between cases.');
+  });
+
+  // 10. Framework builder: buckets become a numbered list; empty buckets and blank lines are dropped.
+  tryTest('10. Framework builder turns buckets into a numbered list', () => {
+    const fw = { buckets: [{ title: 'Revenue', lines: ['Price', '', '  Volume '] }, { title: '', lines: ['', ''] }, { title: '', lines: ['Costs?'] }] };
+    const want = '1. Revenue\n   - Price\n   - Volume\n2. Untitled bucket\n   - Costs?';
+    const got = frameworkText(fw);
+    const fresh = newFramework();
+    const problems = [];
+    if (got !== want) problems.push(`got ${JSON.stringify(got)}`);
+    if (fresh.buckets.length !== 2 || fresh.buckets.some(b => b.lines.length !== 3)) problems.push('a new framework should start with two buckets of three lines');
+    if (frameworkText(fresh) !== '') problems.push('an untouched framework should be empty');
+    add('10. Framework builder turns buckets into a numbered list', !problems.length, problems.length ? problems.join('; ')
+      : 'Two filled buckets come out numbered 1 and 2 with their points; the empty bucket and blank lines are left out; a new framework starts with two buckets of three blank lines.');
   });
 
   return results;
