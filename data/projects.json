@@ -1,5 +1,15 @@
 [
   {
+    "title": "Case Interview Practice",
+    "description": "Run mock case interviews from your own casebook PDF: exhibits on a big screen, hints, data on request, and a scored debrief. Everything stays in your browser.",
+    "tags": [
+      "JavaScript",
+      "PDF parsing",
+      "Consulting"
+    ],
+    "link": "cases/"
+  },
+  {
     "title": "Kenan-Flagler Elective Map",
     "description": "Interactive planner that maps 100+ UNC Kenan-Flagler MBA electives across all 13 concentrations, with live requirement tracking, an overlap heatmap, and a course-by-concentration matrix.",
     "tags": [
