@@ -72,7 +72,7 @@ The screen is split in two. The left pane holds the case material and gets most 
   In full screen, the arrow keys move between exhibits and Esc closes.
 - **Framework builder**: opens by itself at the framework step. **+ Add bucket** adds a bucket with three
   blank lines; **+ Add line** (or Enter on the last line) adds more, and × removes a line or bucket.
-  **Share framework** sends it as a numbered list. After that it stays here as **Your framework**.
+  **Share framework** sends it as a numbered list, and **Skip framework** goes straight to the first question. After that it stays here as **Your framework**.
 - **Notes**: a scratch pad for your structure and math, saved on this device for each case.
 
 The right pane is the conversation: the transcript, and below it the box for your next question or answer.

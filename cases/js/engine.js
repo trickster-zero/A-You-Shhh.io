@@ -122,6 +122,11 @@ export function dispatch(c, prev, action) {
       advanceToQuestion(c, s, out, 0);
       break;
     }
+    case 'skipFramework': {
+      if (s.stage !== 'framework') break;
+      advanceToQuestion(c, s, out, 0);
+      break;
+    }
     case 'submitAnswer': {
       const text = String(a.text || '').trim();
       if (s.stage !== 'question' || s.phase !== 'ask' || !text) break;

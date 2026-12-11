@@ -324,11 +324,14 @@ function frameworkForm(on, ui) {
       delete extra.dataset.sent;
     }
   }, [
-    h('p', { class: 'step-label' }, 'Build your structure in the Framework builder on the left, then share it.'),
+    h('p', { class: 'step-label' }, 'Build your structure in the Framework builder on the left and share it, or skip this step.'),
     h('label', { for: 'framework' }, 'Anything else to add (optional)'),
     h('p', { class: 'field-note', id: 'fw-note' }, 'For example, the hypothesis you want to test first.'),
     extra, err,
-    h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn btn-primary' }, 'Share framework'))
+    h('div', { class: 'row' }, [
+      h('button', { type: 'submit', class: 'btn btn-primary' }, 'Share framework'),
+      btn('Skip framework', () => on.skipFramework?.(), { class: 'btn btn-quiet', title: 'Go straight to the first question' })
+    ])
   ]);
   extra.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); form.requestSubmit(); } });
   return form;
@@ -768,7 +771,7 @@ function act(type, extra = {}) {
   const { c, state } = app.session;
   const { state: next, out } = engine.dispatch(c, state, { type, ...extra, at: now() });
   if (next === state) return;
-  if (app.session.recorder && ['submitFramework', 'submitRecommendation', 'skip'].includes(type)) stopRecording();
+  if (app.session.recorder && ['submitFramework', 'skipFramework', 'submitRecommendation', 'skip'].includes(type)) stopRecording();
   app.session.state = next;
   if (next.stage === 'done' && state.stage !== 'done') {
     app.store.recordAttempt(c.id, { status: 'completed', startedAt: next.startedAt, finishedAt: next.finishedAt, score: engine.score(c, next) });
@@ -786,6 +789,7 @@ const handlers = {
   toFramework: () => act('toFramework'),
   hint: () => act('hint'),
   submitFramework: t => act('submitFramework', { text: t }),
+  skipFramework: () => act('skipFramework'),
   submitAnswer: t => act('submitAnswer', { text: t }),
   next: () => act('next'),
   submitBehavioral: t => act('submitBehavioral', { text: t }),
