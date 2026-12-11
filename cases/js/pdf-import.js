@@ -148,6 +148,7 @@ export function groupLines(items) {
     return {
       text: text.replace(/\s+/g, ' ').trim(),
       x: Math.min(...parts.map(p => p.x)),
+      w: Math.max(...parts.map(p => p.x + p.w)) - Math.min(...parts.map(p => p.x)),
       y: parts.reduce((s, p) => s + p.y, 0) / parts.length,
       size: Math.max(...parts.map(p => p.h))
     };
@@ -208,10 +209,12 @@ export function buildPages(rawPages, opts = {}) {
   // Casebooks keep the same column layout throughout. Pages too sparse to show a gutter on their own
   // (one line in a column, say) reuse the gutter most pages agree on, if nothing on the page crosses it.
   const found = first.filter(p => p.columns).map(p => p.columns.gutter);
-  if (!found.length || found.length === first.length) return stripRunning(first);
+  // Raw items stay on each page too: slide-style casebooks (see duke.js) read the page layout themselves.
+  const withItems = pages => pages.map((p, i) => ({ ...p, items: rawPages[i].items || [] }));
+  if (!found.length || found.length === first.length) return withItems(stripRunning(first));
   const mid = arr => arr.slice().sort((a, b) => a - b)[Math.floor(arr.length / 2)];
   const gutter = { g0: mid(found.map(g => g[0])), g1: mid(found.map(g => g[1])) };
-  return stripRunning(first.map((p, i) => p.columns ? p : layoutPage(rawPages[i], { ...opts, gutter })));
+  return withItems(stripRunning(first.map((p, i) => p.columns ? p : layoutPage(rawPages[i], { ...opts, gutter }))));
 }
 
 /** Short, stable id for an imported file (name, size, page count). */

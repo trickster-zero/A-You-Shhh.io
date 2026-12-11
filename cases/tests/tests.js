@@ -1,10 +1,10 @@
 // Tests for the case practice app. Fixtures are fictional and built in code; no PDFs are used.
 // Browser: cases/index.html?test     Node: node cases/tests/tests.js
-import { buildPages } from '../js/pdf-import.js?v=20261211b';
-import { parseCasebook, splitCases, matchByKeywords } from '../js/parser.js?v=20261211b';
-import * as engine from '../js/engine.js?v=20261211b';
-import { createStore, memoryStorage, buildProgressExport } from '../js/store.js?v=20261211b';
-import { frameworkText, newFramework } from '../js/app.js?v=20261211b';
+import { buildPages } from '../js/pdf-import.js?v=20261211c';
+import { parseCasebook, splitCases, matchByKeywords } from '../js/parser.js?v=20261211c';
+import * as engine from '../js/engine.js?v=20261211c';
+import { createStore, memoryStorage, buildProgressExport } from '../js/store.js?v=20261211c';
+import { frameworkText, newFramework } from '../js/app.js?v=20261211c';
 
 /* ---------- fictional fixture: a two-column casebook, 3 pages ---------- */
 const W = 612, H = 792;
@@ -309,6 +309,96 @@ export async function runTests({ render = null } = {}) {
     if (frameworkText(fresh) !== '') problems.push('an untouched framework should be empty');
     add('10. Framework builder turns buckets into a numbered list', !problems.length, problems.length ? problems.join('; ')
       : 'Two filled buckets come out numbered 1 and 2 with their points; the empty bucket and blank lines are left out; a new framework starts with two buckets of three blank lines.');
+  });
+
+  // 11. Slide-style casebook with a cover table per case (the Duke Fuqua layout). Fictional content.
+  tryTest('11. Slide casebook with cover tables: cases found, primers skipped', () => {
+    const SW = 720, SH = 405;
+    const it = (str, x, y, size = 10) => ({ str, x, y, w: str.length * size * 0.5, h: size });
+    const logo = n => [it('DUKE', 650, 20, 12), it('FUQUA', 650, 34, 12), it(String(n), 695, 395, 9)];
+    // Box columns sit close together on purpose: plain line grouping would merge them.
+    const body = (x, lines) => lines.flatMap((t, i) => {
+      const y = 118 + i * 14;
+      const m = /^([•\->])\s+(.*)$/.exec(t);
+      const indent = m ? (m[1] === '•' ? 0 : m[1] === '-' ? 14 : 28) : 0;
+      return m ? [it(m[1], x + indent, y), it(m[2], x + indent + 12, y)] : [it(t, x, y)];
+    });
+    const slide = (n, name, title, boxes) => {
+      const w = (SW - 40) / boxes.length;
+      const items = [...logo(n), it(title, 20, 52, 26)];
+      if (name) items.push(it(name, 20, 22, 12));
+      boxes.forEach((b, i) => {
+        const left = 20 + i * w;
+        if (b.heading) items.push(it(b.heading, left + w / 2 - b.heading.length * 3.25, 92, 13));
+        items.push(...body(left + 6, b.lines));
+      });
+      return { page: n, width: SW, height: SH, items };
+    };
+    const cover = (n, name, rows, behavioral) => ({
+      page: n, width: SW, height: SH, items: [
+        ...logo(n), it(name, 40, 80, 30),
+        ...rows.flatMap(([l, v], i) => [it(l, 40, 130 + i * 18, 11), it(v, 220, 130 + i * 18, 11)]),
+        it('Author: A. Writer', 40, 240, 9),
+        ...(behavioral ? [it('Behavioral Questions', 430, 130, 13), ...behavioral.map((q, i) => it(q, 430, 150 + i * 14))] : [])
+      ]
+    });
+    const raw = [
+      slide(1, '', 'Profitability Primer', [{ heading: '', lines: ['• Prompt: primers explain the basics.', '• Revenue minus costs equals profit.'] }]),
+      slide(2, 'Framework Primer', 'Sample Framework', [{ heading: 'Primer Bucket', lines: ['• Primer point'] }]),
+      cover(3, 'Harbor Lights', [['Industry', 'Leisure'], ['Case Type', 'Profitability'], ['Firm Style', 'Interviewer-led'], ['Quantitative Difficulty', 'Easy'], ['Qualitative Difficulty', 'Medium']],
+        ['1. Tell me about a time you led a team.']),
+      slide(4, 'Harbor Lights', 'Case Overview', [
+        { heading: 'Prompt', lines: ['Your client runs fictional harbor tours in two towns.', 'Profit has fallen and the owner wants to fix it.'] },
+        { heading: 'Interviewer Guidance', lines: ['• Case Steps', '- Exhibit #1: Ticket Sales', '- Brainstorm #1: New Revenue', '• Clarifying Information (If Prompted)', '- Objective: Double profit in three years', '- Geography: Two small harbor towns'] }
+      ]),
+      slide(5, 'Harbor Lights', 'Sample Framework', [
+        { heading: 'Revenue', lines: ['• Ticket price', '• Tours per day'] },
+        { heading: 'Costs', lines: ['• Boat fuel'] },
+        { heading: 'Market', lines: ['• Rival tours'] }
+      ]),
+      slide(6, 'Harbor Lights', 'Exhibit #1 – Ticket Sales', [{ heading: '', lines: ['Season | Tickets', 'Winterish 400'] }]),
+      slide(7, 'Harbor Lights', 'Exhibit #1 – Interviewer Guidance', [{ heading: 'Exhibit Notes', lines: ['• Sales fell by a fifth in the cold months.'] }]),
+      slide(8, 'Harbor Lights', 'Brainstorm #1 – New Revenue', [
+        { heading: 'Brainstorm Notes', lines: ['• Prompt: What else could raise revenue?', '- Gift shop', '- Night tours'] },
+        { heading: 'Interview Guidance', lines: ['• Push the candidate for structure.'] }
+      ]),
+      slide(9, 'Harbor Lights', 'Recommendation & Next Steps', [
+        { heading: 'Recommendation', lines: ['• Prompt for final recommendation: The owner is ready.', '• Add night tours in summer.'] },
+        { heading: 'Risks & Next Steps', lines: ['• Risks', '- Stormy weather'] }
+      ]),
+      cover(10, 'Quiet Mills', [['Industry', 'Manufacturing'], ['Case Type', 'Market Entry'], ['Quantitative Difficulty', 'Hard'], ['Qualitative Difficulty', 'Easy']]),
+      slide(11, 'Quiet Mills', 'Case Overview', [
+        { heading: 'Prompt', lines: ['A fictional paper mill wants to enter a new region.'] },
+        { heading: 'Interviewer Guidance', lines: ['• Clarifying Information (If Prompted)', '- Timeline: One year'] }
+      ]),
+      slide(12, 'Quiet Mills', 'Recommendation & Next Steps', [{ heading: 'Recommendation', lines: ['• Enter the eastern region first.'] }])
+    ];
+    const { cases } = parseCasebook(buildPages(raw));
+    const problems = [];
+    const [a, b] = cases;
+    if (cases.length !== 2) problems.push(`${cases.length} cases found`);
+    if (a?.title !== 'Harbor Lights' || b?.title !== 'Quiet Mills') problems.push(`titles ${a?.title} / ${b?.title}`);
+    if (a?.industry !== 'Leisure' || a?.type !== 'Profitability') problems.push(`industry/type ${a?.industry} / ${a?.type}`);
+    if (a?.difficulty !== 2 || a?.tags?.math !== 1 || b?.difficulty !== 3) problems.push(`difficulty ${a?.difficulty}/${a?.tags?.math}/${b?.difficulty}`);
+    if (a?.prompt !== 'Your client runs fictional harbor tours in two towns. Profit has fallen and the owner wants to fix it.') problems.push(`prompt "${a?.prompt}"`);
+    if (/Case Steps|Objective/.test(a?.prompt || '')) problems.push('guidance column leaked into the prompt');
+    const facts = (a?.clarifyingFacts || []).map(f => `${f.q}=${f.a}`).join(' | ');
+    if (facts !== 'Objective=Double profit in three years | Geography=Two small harbor towns') problems.push(`facts ${facts}`);
+    if (!/^Revenue:\n• Ticket price\n• Tours per day/.test(a?.frameworkHint || '') || !/Costs:/.test(a?.frameworkHint) || !/Market:/.test(a?.frameworkHint)) problems.push(`framework ${JSON.stringify(a?.frameworkHint)}`);
+    if (!/Tell me about a time you led a team/.test(a?.behavioral || '')) problems.push('behavioral question missing');
+    const qs = a?.questions || [];
+    if (qs.length !== 2) problems.push(`${qs.length} questions`);
+    if (qs[0]?.label !== 'Exhibit 1: Ticket Sales' || !/fell by a fifth/.test(qs[0]?.answer || '')) problems.push(`exhibit question ${JSON.stringify(qs[0])}`);
+    if (qs[1]?.text !== 'What else could raise revenue?' || !/Gift shop/.test(qs[1]?.answer || '') || !/structure/.test(qs[1]?.answer || '')) problems.push(`brainstorm ${JSON.stringify(qs[1])}`);
+    if (JSON.stringify(a?.exhibits) !== JSON.stringify([{ n: 1, page: 6, stage: 1, description: '' }])) problems.push(`exhibits ${JSON.stringify(a?.exhibits)}`);
+    if (!/night tours in summer/.test(a?.recommendation || '') || !/Stormy weather/.test(a?.recommendation || '') || /owner is ready/.test(a?.recommendation || '')) problems.push(`recommendation ${JSON.stringify(a?.recommendation)}`);
+    const all = JSON.stringify(cases);
+    if (/primers explain|Primer point|Primer Bucket/.test(all)) problems.push('primer pages were read into a case');
+    if (/Winterish|DUKE|FUQUA|A\. Writer/.test(all)) problems.push('exhibit text, logo or author was read as content');
+    if (/harbor|night tours/i.test(JSON.stringify(b)) || /paper mill/.test(JSON.stringify(a))) problems.push('text crossed between cases');
+    if (b?.recommendation !== '• Enter the eastern region first.') problems.push(`case 2 recommendation ${JSON.stringify(b?.recommendation)}`);
+    add('11. Slide casebook with cover tables: cases found, primers skipped', !problems.length, problems.length ? problems.join('; ')
+      : 'Two cases found from their cover tables; primer and sample-framework pages before them are skipped; prompt, clarifying facts, framework, exhibit with its guidance, brainstorm prompt and guidance, and recommendation all land in the right places, even with the two columns close together.');
   });
 
   return results;

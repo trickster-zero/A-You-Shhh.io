@@ -1,7 +1,8 @@
 // Parser: pure functions, no DOM. Turns laid-out pages (from pdf-import.js) into case objects.
 // Headings are matched with the patterns in HEADINGS. If your casebook uses other words, edit them there.
 // Missing required pieces become warnings. The parser never invents content.
-import { fnv } from './pdf-import.js?v=20261211b';
+import { fnv } from './pdf-import.js?v=20261211c';
+import { isSlideCasebook, parseSlideCasebook } from './duke.js?v=20261211c';
 
 const head = words => new RegExp(`^(?:${words})\\s*(?:[:\\-–—]\\s*(.*))?$`, 'i');
 
@@ -125,6 +126,11 @@ export function splitCases(pages) {
  * pages: output of buildPages(). source: { id, name } of the imported file.
  */
 export function parseCasebook(pages, { source = { id: 'local', name: 'casebook.pdf' } } = {}) {
+  // Slide-style casebooks (a cover table per case, a header band on every slide) have their own reader.
+  if (isSlideCasebook(pages)) {
+    const slides = parseSlideCasebook(pages, { source });
+    if (slides) return slides;
+  }
   const segments = splitCases(pages);
   const cases = segments.map(seg => parseCase(seg, source));
   const warnings = cases.flatMap(c => c.warnings.map(message => ({ caseId: c.id, title: c.title, message })));

@@ -1,11 +1,11 @@
 // UI wiring only. Rules live in engine.js, parsing in parser.js, storage in store.js.
 // During a session the page is built only from engine.view(), so it can't show anything early.
-import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261211b';
-import { parseCasebook } from './parser.js?v=20261211b';
-import * as engine from './engine.js?v=20261211b';
-import { createStore } from './store.js?v=20261211b';
-import { createSpeech } from './speech.js?v=20261211b';
-import { recordingSupported, startRecording, listRecordings, deleteRecording, forgetRecordings, fileNameFor } from './recorder.js?v=20261211b';
+import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261211c';
+import { parseCasebook } from './parser.js?v=20261211c';
+import * as engine from './engine.js?v=20261211c';
+import { createStore } from './store.js?v=20261211c';
+import { createSpeech } from './speech.js?v=20261211c';
+import { recordingSupported, startRecording, listRecordings, deleteRecording, forgetRecordings, fileNameFor } from './recorder.js?v=20261211c';
 
 /* ======================= DOM helpers ======================= */
 export function h(tag, attrs = {}, kids = []) {
@@ -1005,7 +1005,7 @@ function reopenPrompt(c) {
 /* ---------- ?test ---------- */
 async function runBrowserTests() {
   main.replaceChildren(h('p', { class: 'loading' }, 'Running tests…'));
-  const { runTests } = await import('../tests/tests.js?v=20261211b');
+  const { runTests } = await import('../tests/tests.js?v=20261211c');
   const results = await runTests({ render: v => renderView(v, {}) });
   const passed = results.filter(r => r.pass).length;
   main.replaceChildren(

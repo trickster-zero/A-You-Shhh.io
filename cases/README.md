@@ -39,6 +39,19 @@ Slide-style casebooks are handled too:
 - an `INTERVIEWER FEEDBACK FORM` page ends the case
 - clarifying facts written as `Topic: fact` as well as `question? answer`
 
+Casebooks built as slides with a cover table per case (the Duke Fuqua layout) are read by `js/duke.js`:
+
+- a cover slide with `Industry` and `Case Type` (plus `Firm Style`, `Quantitative Difficulty`,
+  `Qualitative Difficulty`) starts a case; its name, industry, type and difficulty come from there,
+  and its `Behavioral Questions` box becomes the behavioral question
+- every later slide has the case name in small type above the slide title; a new name ends the case
+- `Case Overview`: the `Prompt` box is the prompt, `Clarifying Information (If Prompted)` gives the facts
+- `Sample Framework`: each boxed column becomes a bucket of the framework hint
+- `Exhibit #N – Title` is shown as an image; `Exhibit #N – Interviewer Guidance` is its guidance
+- `Brainstorm #N – Title`: the `Prompt:` line is the question, the rest is the guidance
+- `Recommendation & Next Steps` gives the sample recommendation, with risks and next steps
+- primers, sample frameworks and other pages outside a case are skipped
+
 If your casebook uses different words, edit the patterns in `HEADINGS` at the top of `js/parser.js`.
 
 ## Start a case
