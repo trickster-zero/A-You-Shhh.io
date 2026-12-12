@@ -1,10 +1,11 @@
 // Tests for the case practice app. Fixtures are fictional and built in code; no PDFs are used.
 // Browser: cases/index.html?test     Node: node cases/tests/tests.js
-import { buildPages } from '../js/pdf-import.js?v=20261211c';
-import { parseCasebook, splitCases, matchByKeywords } from '../js/parser.js?v=20261211c';
-import * as engine from '../js/engine.js?v=20261211c';
-import { createStore, memoryStorage, buildProgressExport } from '../js/store.js?v=20261211c';
-import { frameworkText, newFramework } from '../js/app.js?v=20261211c';
+import { buildPages, groupLines } from '../js/pdf-import.js?v=20261212a';
+import { ocrItems, needsOcr } from '../js/ocr.js?v=20261212a';
+import { parseCasebook, splitCases, matchByKeywords } from '../js/parser.js?v=20261212a';
+import * as engine from '../js/engine.js?v=20261212a';
+import { createStore, memoryStorage, buildProgressExport } from '../js/store.js?v=20261212a';
+import { frameworkText, newFramework } from '../js/app.js?v=20261212a';
 
 /* ---------- fictional fixture: a two-column casebook, 3 pages ---------- */
 const W = 612, H = 792;
@@ -399,6 +400,23 @@ export async function runTests({ render = null } = {}) {
     if (b?.recommendation !== '• Enter the eastern region first.') problems.push(`case 2 recommendation ${JSON.stringify(b?.recommendation)}`);
     add('11. Slide casebook with cover tables: cases found, primers skipped', !problems.length, problems.length ? problems.join('; ')
       : 'Two cases found from their cover tables; primer and sample-framework pages before them are skipped; prompt, clarifying facts, framework, exhibit with its guidance, brainstorm prompt and guidance, and recommendation all land in the right places, even with the two columns close together.');
+  });
+
+  // 12. Text reader output (page pictures) becomes ordinary text items.
+  tryTest('12. Text read from page pictures becomes lines, with bullets', () => {
+    const word = (text, x0, y0, x1, y1, confidence = 95) => ({ text, confidence, bbox: { x0, y0, x1, y1 } });
+    const data = { blocks: [{ paragraphs: [{ lines: [
+      { words: [word('Case', 60, 100, 240, 160), word('Overview', 270, 100, 640, 160)] },
+      { words: [word('¢', 80, 338, 92, 348, 0), word('Profit', 110, 331, 200, 354), word('fell', 210, 331, 260, 354), word('???', 270, 331, 300, 354, 5)] }
+    ] }] }] };
+    const items = ocrItems(data, 3);
+    const lines = groupLines(items);
+    const problems = [];
+    if (lines.map(l => l.text).join(' | ') !== 'Case Overview | • Profit fell') problems.push(`lines ${lines.map(l => l.text).join(' | ')}`);
+    if (Math.round(lines[0]?.size) !== 20 || Math.round(lines[0]?.y) !== 53) problems.push(`title size/baseline ${lines[0]?.size}/${lines[0]?.y}`);
+    if (!needsOcr([{ items: [] }, { items: [{ str: 'x' }] }]) || needsOcr([{ items: [{ str: 'A full line of real text' }] }])) problems.push('needsOcr misjudged');
+    add('12. Text read from page pictures becomes lines, with bullets', !problems.length, problems.length ? problems.join('; ')
+      : 'Words come back as one line each with page-unit size and baseline; a stray symbol at the start of a line is read as a bullet; low-confidence words are dropped; picture-only books are recognised.');
   });
 
   return results;
