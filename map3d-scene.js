@@ -87,7 +87,17 @@ export function buildScene(THREE, buildings = [], { reduceMotion = false, qualit
     pos.setXYZ(i, x * spread, y + (hash(m, k, l) - 0.5) * 0.5, z * spread);
   }
   island.computeVertexNormals();
-  const ground = new THREE.Mesh(island, [mat(PAL.grass), mat(PAL.rock)]);
+  // Bands of colour down the cliff: dark earth under the turf, paler rock below, wet dark rock at the sea.
+  {
+    const col = new Float32Array(pos.count * 3), c = new THREE.Color(), bands = [0x5a4232, 0x7a6c5c, 0x655c51, 0x857a69, 0x5d564d, 0x3e3a35];
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i), k = Math.min(bands.length - 1, Math.max(0, Math.floor((-y / DEPTH) * bands.length + hash(Math.round(pos.getX(i) * 3), 1, Math.round(pos.getZ(i) * 3)) * 0.8)));
+      c.setHex(bands[k]).multiplyScalar(0.92 + hash(i, 2, 3) * 0.16);
+      col.set([c.r, c.g, c.b], i * 3);
+    }
+    island.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  }
+  const ground = new THREE.Mesh(island, [mat(PAL.grass), mat(0xffffff, { vertexColors: true })]);
   ground.receiveShadow = true; ground.castShadow = false;
   scene.add(ground);
 
@@ -102,8 +112,25 @@ export function buildScene(THREE, buildings = [], { reduceMotion = false, qualit
     scene.add(b);
   }
   const sea = new THREE.Mesh(new THREE.CircleGeometry(160, 48), mat(PAL.water, { roughness: 0.3, metalness: 0.15, flatShading: false }));
-  sea.rotation.x = -Math.PI / 2; sea.position.y = -6.4; sea.receiveShadow = true;
+  sea.rotation.x = -Math.PI / 2; sea.position.y = -6.48; sea.receiveShadow = true;
   scene.add(sea);
+  // Low-poly swell round the island: faceted waves that catch the evening light, calmer further out.
+  const waveGeo = new THREE.RingGeometry(14, 62, 120, quality === 'high' ? 34 : 22);
+  waveGeo.rotateX(-Math.PI / 2);
+  const wp = waveGeo.attributes.position, wbase = Float32Array.from(wp.array);
+  const waves = new THREE.Mesh(waveGeo, mat(0x2b6a7c, { roughness: 0.22, metalness: 0.2, transparent: true, opacity: 0.94 }));
+  waves.position.y = -6.42; waves.receiveShadow = true;
+  scene.add(waves);
+  const swell = t => {
+    for (let i = 0; i < wp.count; i++) {
+      const x = wbase[i * 3], z = wbase[i * 3 + 2], r = Math.hypot(x, z);
+      const fade = Math.min(1, Math.max(0, (62 - r) / 18)) * Math.min(1, Math.max(0, (r - 14) / 4));
+      wp.setY(i, fade * (0.16 * Math.sin(x * 0.42 + t * 1.1) + 0.12 * Math.sin(z * 0.53 - t * 0.9) + 0.07 * Math.sin((x + z) * 0.9 + t * 1.7)));
+    }
+    wp.needsUpdate = true;
+  };
+  swell(0);
+  if (!reduceMotion) animated.push({ update: swell });
   const foamRing = [];
   for (let i = 0; i <= 96; i++) { const t = (i / 96) * Math.PI * 2, p = edge(t, 1.13); foamRing.push(new THREE.Vector2(p.x, p.z)); }
   const foamShape = new THREE.Shape(foamRing.map(v => new THREE.Vector2(v.x * 1.06, -v.y * 1.06)));
@@ -152,6 +179,8 @@ export function buildScene(THREE, buildings = [], { reduceMotion = false, qualit
     for (let i = 0; i < n; i++) {
       const x = -w / 2 + (w / (n + 1)) * (i + 1);
       g.add(box(0.32, 0.42, 0.06, W.window, x, y, d / 2 + 0.01));
+      g.add(box(0.44, 0.06, 0.12, W.timberD, x, y - 0.04, d / 2 + 0.04));   // sill
+      halo(g, PAL.lamp, 0.9, x, y + 0.21, d / 2 + 0.12, 0.28);
     }
   };
   const lamp = (x, z, h = 1.5) => {
@@ -159,12 +188,46 @@ export function buildScene(THREE, buildings = [], { reduceMotion = false, qualit
     g.add(cyl(0.05, 0.07, h, 5, W.timberD, 0, 0, 0));
     const bulb = mesh(new THREE.IcosahedronGeometry(0.16, 0), glow(PAL.lamp, 2.4), 0, h + 0.1, 0, false);
     g.add(bulb);
+    g.add(cyl(0.2, 0.12, 0.12, 6, W.timberD, 0, h + 0.24, 0));            // little lamp cap
+    halo(g, PAL.lamp, 1.3, 0, h + 0.1, 0, 0.5);
     g.position.set(x, 0, z);
     if (!reduceMotion) { const ph = rand() * 6; animated.push({ update: t => { bulb.material.emissiveIntensity = 2.1 + 0.4 * Math.sin(t * 7 + ph) * Math.sin(t * 2.3 + ph); } }); }
     return g;
   };
   // Lamp glow materials must not be shared, or every lamp would flicker together.
   const lampAt = (x, z, h) => { const l = lamp(x, z, h); l.children[1].material = l.children[1].material.clone(); return l; };
+
+  // Soft round dot, made in code so it needs no image file: used for lamp halos, smoke, sparks and fireflies.
+  const dotTex = (() => {
+    const S = 64, d = new Uint8Array(S * S * 4);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const r = Math.min(1, Math.hypot(x - S / 2 + 0.5, y - S / 2 + 0.5) / (S / 2));
+      const i = (y * S + x) * 4;
+      d[i] = d[i + 1] = d[i + 2] = 255; d[i + 3] = Math.round(255 * Math.pow(1 - r, 2.2));
+    }
+    const t = new THREE.DataTexture(d, S, S, THREE.RGBAFormat);
+    t.needsUpdate = true; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearFilter;
+    return t;
+  })();
+  const haloMat = (color, opacity) => new THREE.SpriteMaterial({ map: dotTex, color, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+  const halo = (g, color, size, x, y, z, opacity = 0.55) => { const sp = new THREE.Sprite(haloMat(color, opacity)); sp.scale.setScalar(size); sp.position.set(x, y, z); sp.renderOrder = 2; g.add(sp); return sp; };
+  // Chimney smoke: a short column of grey puffs that rise, swell and fade, then start again.
+  const smokeMat = new THREE.SpriteMaterial({ map: dotTex, color: 0x9aa3ad, transparent: true, opacity: 0.4, depthWrite: false });
+  const smoke = (g, x, y, z, puffs = 6) => {
+    const list = [];
+    for (let i = 0; i < puffs; i++) {
+      const sp = new THREE.Sprite(smokeMat.clone());
+      sp.position.set(x, y, z); g.add(sp); list.push(sp);
+    }
+    const step = t => list.forEach((sp, i) => {
+      const k = ((t * 0.22 + i / puffs) % 1);
+      sp.position.set(x + Math.sin(k * 3 + i) * 0.15 + k * 0.9, y + k * 3.2, z + k * 0.3);
+      sp.scale.setScalar(0.45 + k * 1.6);
+      sp.material.opacity = 0.42 * Math.sin(Math.PI * Math.min(1, k * 1.15));
+    });
+    step(reduceMotion ? 0.7 : 0);
+    if (!reduceMotion) animated.push({ update: step });
+  };
 
   const BUILD = {
     'central-plaza'(g) {
@@ -220,6 +283,7 @@ export function buildScene(THREE, buildings = [], { reduceMotion = false, qualit
       const lower = new THREE.Mesh(new THREE.PlaneGeometry(1.72, 1.7), portalMat);
       lower.position.set(0, 1.35, 1.3);
       g.add(portal, lower);
+      halo(g, PAL.portal, 4.2, 0, 1.9, 1.6, 0.45);
       const pl = pointLight(PAL.portal, 26, 9, 0, 2.0, 2.4);
       g.add(pl);
       if (!reduceMotion) animated.push({ update: t => { const k = 0.5 + 0.5 * Math.sin(t * 1.4); portalMat.emissiveIntensity = 1.6 + k * 1.4; pl.intensity = 18 + k * 16; } });
@@ -234,9 +298,11 @@ export function buildScene(THREE, buildings = [], { reduceMotion = false, qualit
       for (const x of [-2.9, -1, 1, 2.9]) g.add(box(0.28, 2.7, 0.28, W.timberD, x, 0.3, 1.9));
       const r = roof(4.8, 1.9, 6.8, W.slate, 0, 2.9, 0); r.rotation.y = Math.PI / 2; g.add(r);
       g.add(box(0.9, 4.6, 0.9, W.stone, 2.2, 0.3, -1.4));
+      smoke(g, 2.2, 5.0, -1.4, 8);
       g.add(box(1.6, 0.9, 1.2, W.stone, 1.8, 0.3, -0.6));
       const fire = mesh(new THREE.BoxGeometry(1.0, 0.25, 0.7), glow(PAL.ember, 3), 1.8, 1.3, -0.4, false);
       g.add(fire);
+      halo(g, PAL.ember, 2.2, 1.8, 1.5, -0.4, 0.6);
       g.add(box(0.7, 0.5, 0.35, mat(0x2b2b2e, { metalness: 0.6, roughness: 0.4 }), -0.6, 0.6, 0.4));
       g.add(box(0.35, 0.6, 0.35, W.timberD, -0.6, 0.3, 0.4));
       for (let i = 0; i < 3; i++) g.add(box(0.06, 1.2, 0.06, mat(0x8a8f96, { metalness: 0.7, roughness: 0.35 }), -2.4 + i * 0.25, 0.9, -1.7));
@@ -254,6 +320,7 @@ export function buildScene(THREE, buildings = [], { reduceMotion = false, qualit
         for (const xx of [-1.45, 1.45]) c.add(box(0.16, 2.0, 2.5, W.timber, xx, 0.3, 0));
         const r = roof(3.0, 1.7, 3.5, W.slate, 0, 2.3, 0); r.rotation.y = Math.PI / 2; c.add(r);
         c.add(box(0.5, 1.6, 0.5, W.stone, 0.9, 2.6, -0.5));
+        smoke(c, 0.9, 4.3, -0.5);
         windows(c, 3.0, 2.0, 2.4, 1.2, 2);
         c.add(box(0.6, 1.1, 0.06, mat(0x2a1c12), 0, 0.3, 1.22));
         c.position.set(x, 0, z); c.scale.setScalar(s);
@@ -348,6 +415,8 @@ export function buildScene(THREE, buildings = [], { reduceMotion = false, qualit
   };
 
   const groups = {};
+  // Height of a building's solid parts; halos and smoke drifting above it don't count.
+  const solidTop = g => { const bb = new THREE.Box3(); g.traverse(o => { if (o.isMesh) bb.expandByObject(o, true); }); return bb.max.y; };
   for (const b of buildings) {
     const p = place(b);
     const g = new THREE.Group();
@@ -366,7 +435,7 @@ export function buildScene(THREE, buildings = [], { reduceMotion = false, qualit
     if (b.status === 'locked') g.traverse(o => { if (o.isMesh && o.material === W.plaster) o.material = mat(0xb9ab92); });
     footprints.push({ x: p.x, z: p.z, r: r + 0.6 });
     g.updateMatrixWorld(true);
-    const local = anchors[b.id] || new THREE.Vector3(0, new THREE.Box3().setFromObject(g).max.y + 0.6, 0);
+    const local = anchors[b.id] || new THREE.Vector3(0, solidTop(g) + 0.6, 0);
     anchors[b.id] = b.id === 'sunken-cave' ? g.localToWorld(local.clone()) : new THREE.Vector3(p.x, local.y, p.z);
     g.traverse(o => { if (o.isMesh) { o.userData.id = b.id; pickables.push(o); } });
     groups[b.id] = g;
@@ -409,6 +478,10 @@ export function buildScene(THREE, buildings = [], { reduceMotion = false, qualit
     tw.add(box(0.4, 0.4, 0.06, W.window, 0, 3.4, 0.92));
     tw.add(cone(1.5, 1.4, 4, W.slate, 0, 4.1, 0));
     tw.children[3].rotation.y = Math.PI / 4;
+    for (const [cx, cz] of [[-0.75, -0.75], [0.75, -0.75], [-0.75, 0.75], [0.75, 0.75]]) tw.add(box(0.3, 0.3, 0.3, W.stoneL, cx, 3.2, cz));
+    tw.add(box(1.62, 0.12, 1.62, W.stoneL, 0, 3.05, 0));
+    const torch = mesh(new THREE.IcosahedronGeometry(0.12, 0), glow(PAL.ember, 3), 0, 2.4, 0.86, false); tw.add(torch);
+    halo(tw, PAL.ember, 1.4, 0, 2.45, 0.95, 0.55);
     tw.position.set(p.x, 0, p.z);
     tw.rotation.y = Math.atan2(-p.x, -p.z);
     scene.add(tw);
@@ -471,6 +544,114 @@ export function buildScene(THREE, buildings = [], { reduceMotion = false, qualit
     if (!reduceMotion) animated.push({ update: step });
     walkers.push(w);
     scene.add(w);
+  }
+
+  /* ---------- small detail: grass, flowers, rocks, barrels, fireflies, boats and gulls ---------- */
+  const busy = (x, z, pad = 0) => !footprints.every(f => Math.hypot(x - f.x, z - f.z) > f.r + pad) || Math.hypot(x - plaza.x, z - plaza.z) < 5.6
+    || buildings.some(b => b.id !== 'central-plaza' && distToSeg({ x, z }, place(b), plaza) < 1.0);
+  const scatter = (count, geo, material, { fMin = 0.05, fMax = 0.86, sMin = 0.6, sMax = 1.2, y = 0, pad = 0 } = {}) => {
+    const im = new THREE.InstancedMesh(geo, material, count);
+    let k = 0;
+    for (let tries = 0; k < count && tries < count * 20; tries++) {
+      const t = rand() * Math.PI * 2, p = edge(t, fMin + Math.sqrt(rand()) * (fMax - fMin));
+      if (busy(p.x, p.z, pad)) continue;
+      const sc = sMin + rand() * (sMax - sMin);
+      m4.compose(v3.set(p.x, y, p.z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rand() * 6), s3.set(sc, sc, sc));
+      im.setMatrixAt(k++, m4);
+    }
+    im.count = k; im.receiveShadow = true;
+    scene.add(im);
+    return im;
+  };
+  const many = quality === 'high' ? 1 : 0.55;
+  const tuft = new THREE.ConeGeometry(0.09, 0.32, 3); tuft.translate(0, 0.16, 0);
+  scatter(Math.round(700 * many), tuft, mat(PAL.grass2));
+  scatter(Math.round(400 * many), tuft, mat(PAL.moss), { sMin: 0.8, sMax: 1.5 });
+  const bloom = new THREE.IcosahedronGeometry(0.07, 0); bloom.translate(0, 0.2, 0);
+  for (const c of [0xe9d36a, 0xd98ab0, 0xf1ede2, 0x9db8e8]) scatter(Math.round(90 * many), bloom, mat(c, { roughness: 0.6 }));
+  const stone = new THREE.DodecahedronGeometry(0.22, 0); stone.scale(1, 0.55, 1);
+  scatter(Math.round(70 * many), stone, mat(PAL.rockDark), { sMin: 0.5, sMax: 1.6, pad: 0.3 }).castShadow = true;
+  const bush = new THREE.IcosahedronGeometry(0.42, 0); bush.scale(1.2, 0.7, 1.2); bush.translate(0, 0.22, 0);
+  const bushes = scatter(Math.round(80 * many), bush, mat(PAL.leaf[2]), { fMin: 0.8, fMax: 0.87, sMin: 0.7, sMax: 1.3, pad: 0.4 });
+  bushes.castShadow = true;
+
+  // Barrels, sacks and a cart by the storehouse and the forge; hay bales by the training yard.
+  const barrel = (x, z, s = 1) => {
+    const b = new THREE.Group();
+    b.add(cyl(0.26, 0.26, 0.62, 10, mat(0x7a5434), 0, 0, 0));
+    for (const y of [0.1, 0.5]) b.add(cyl(0.275, 0.275, 0.05, 10, mat(0x3c3c40, { metalness: 0.5, roughness: 0.5 }), 0, y, 0));
+    b.position.set(x, 0, z); b.scale.setScalar(s); scene.add(b);
+  };
+  const near = (id, dx, dz) => { const a = place({ id }); return [a.x + dx, a.z + dz]; };
+  if (PLACES.warehouse) {
+    for (const [dx, dz] of [[-3.8, -1.2], [-3.9, -0.5], [-3.3, -1.6]]) barrel(...near('warehouse', dx, dz));
+    const [cx, cz] = near('warehouse', 3.9, -1.4);
+    const cart = new THREE.Group();
+    cart.add(box(1.4, 0.35, 0.9, W.timber, 0, 0.35, 0));
+    for (const [wx, wz] of [[-0.4, 0.5], [-0.4, -0.5]]) { const wh = mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.08, 10), W.timberD, wx, 0.35, wz); wh.rotation.x = Math.PI / 2; cart.add(wh); }
+    const shaft = box(1.4, 0.06, 0.06, W.timberD, 1.2, 0.45, 0); shaft.rotation.z = -0.25; cart.add(shaft);
+    for (let i = 0; i < 3; i++) cart.add(mesh(new THREE.IcosahedronGeometry(0.22, 0), W.canvas, -0.3 + i * 0.3, 0.85, 0));
+    cart.position.set(cx, 0, cz); cart.rotation.y = 0.6; scene.add(cart);
+  }
+  if (PLACES.armory) for (const [dx, dz] of [[-3.6, 1.6], [-3.9, 2.2]]) barrel(...near('armory', dx, dz), 0.9);
+  if (PLACES['training-yard']) for (const [dx, dz] of [[2.6, 4.2], [3.4, 3.8], [1.8, 4.6]]) {
+    const [x, z] = near('training-yard', dx, dz);
+    const hay = mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.7, 10), mat(0xc9a95a), x, 0.42, z); hay.rotation.z = Math.PI / 2; hay.rotation.y = rand() * 3; scene.add(hay);
+  }
+
+  // Fireflies over the grass and embers above the forge
+  if (!reduceMotion) {
+    const FF = quality === 'high' ? 60 : 30;
+    const ffGeo = new THREE.BufferGeometry(), ffPos = new Float32Array(FF * 3), seeds = [];
+    for (let i = 0; i < FF; i++) { const p = edge(rand() * Math.PI * 2, 0.2 + rand() * 0.66); seeds.push([p.x, p.z, rand() * 6, 0.4 + rand() * 1.2]); }
+    ffGeo.setAttribute('position', new THREE.BufferAttribute(ffPos, 3));
+    const ff = new THREE.Points(ffGeo, new THREE.PointsMaterial({ map: dotTex, color: 0xffe28a, size: 0.32, transparent: true, opacity: 0.85, depthWrite: false, blending: THREE.AdditiveBlending }));
+    scene.add(ff);
+    animated.push({ update: t => {
+      seeds.forEach(([x, z, ph, h], i) => ffPos.set([x + Math.sin(t * 0.3 + ph) * 0.8, h + Math.sin(t * 0.9 + ph * 2) * 0.35, z + Math.cos(t * 0.25 + ph) * 0.8], i * 3));
+      ffGeo.attributes.position.needsUpdate = true;
+      ff.material.opacity = 0.55 + 0.3 * Math.sin(t * 2.1);
+    } });
+    if (groups.armory) {
+      const EM = 18, emGeo = new THREE.BufferGeometry(), emPos = new Float32Array(EM * 3);
+      emGeo.setAttribute('position', new THREE.BufferAttribute(emPos, 3));
+      const em = new THREE.Points(emGeo, new THREE.PointsMaterial({ map: dotTex, color: PAL.ember, size: 0.18, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+      const top = groups.armory.localToWorld(new THREE.Vector3(2.2, 5.0, -1.4));
+      scene.add(em);
+      animated.push({ update: t => {
+        for (let i = 0; i < EM; i++) { const k = (t * 0.35 + i / EM) % 1; emPos.set([top.x + Math.sin(i * 7 + t) * 0.3 * k, top.y + k * 2.2, top.z + Math.cos(i * 5 + t) * 0.3 * k], i * 3); }
+        emGeo.attributes.position.needsUpdate = true;
+      } });
+    }
+  }
+
+  // Two small sailboats on slow loops, and gulls circling the cliffs
+  const sailboat = (color) => {
+    const b = new THREE.Group();
+    const hull = new THREE.Shape([new THREE.Vector2(-0.5, 0), new THREE.Vector2(0.5, 0), new THREE.Vector2(0.65, 0.35), new THREE.Vector2(-0.65, 0.35)]);
+    const hg = new THREE.ExtrudeGeometry(hull, { depth: 2.2, bevelEnabled: false }); hg.translate(0, 0, -1.1);
+    b.add(mesh(hg, W.timber));
+    b.add(box(0.08, 2.4, 0.08, W.timberD, 0, 0.3, 0.1));
+    const sail = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(0, 2.0), new THREE.Vector2(1.3, 0)]);
+    const sm = mesh(new THREE.ShapeGeometry(sail), mat(color, { side: THREE.DoubleSide }), 0, 0.55, 0.1); sm.rotation.y = -Math.PI / 2; b.add(sm);
+    scene.add(b);
+    return b;
+  };
+  for (const [r, sp, ph, c] of [[30, 0.018, 0.6, PAL.canvas], [38, -0.012, 3.4, 0xc98a5a]]) {
+    const b = sailboat(c);
+    const step = t => { const a = ph + t * sp; b.position.set(Math.cos(a) * r, -6.42 + (reduceMotion ? 0 : 0.08 * Math.sin(t * 1.4 + ph)), Math.sin(a) * r * 0.8); b.rotation.y = -a + (sp > 0 ? Math.PI : 0); b.rotation.z = reduceMotion ? 0 : 0.05 * Math.sin(t * 1.1 + ph); };
+    step(0); if (!reduceMotion) animated.push({ update: step });
+  }
+  const gullGeo = new THREE.BufferGeometry();
+  gullGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-0.45, 0.12, 0, 0, 0, 0.12, 0, 0, -0.08, 0, 0, 0.12, 0.45, 0.12, 0, 0, 0, -0.08]), 3));
+  gullGeo.computeVertexNormals();
+  const gullMat = mat(0xeef0f2, { side: THREE.DoubleSide, emissive: 0x555a60, emissiveIntensity: 0.6 });
+  for (let i = 0; i < 5; i++) {
+    const gl = new THREE.Mesh(gullGeo, gullMat);
+    const r = 16 + rand() * 10, h = 7 + rand() * 5, sp = (0.12 + rand() * 0.1) * (i % 2 ? 1 : -1), ph = rand() * 6;
+    const step = t => { const a = ph + t * sp; gl.position.set(Math.cos(a) * r, h + Math.sin(t * 0.7 + ph) * 0.6, Math.sin(a) * r * 0.8); gl.rotation.y = -a + (sp > 0 ? 0 : Math.PI); gl.scale.y = reduceMotion ? 1 : 1 + 0.6 * Math.sin(t * 5 + ph); };
+    step(0); if (!reduceMotion) animated.push({ update: step });
+    scene.add(gl);
   }
 
   /* ---------- light ---------- */

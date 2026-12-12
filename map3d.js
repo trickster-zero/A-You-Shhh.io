@@ -54,7 +54,7 @@ async function start() {
   const [THREE, { OrbitControls }, { buildScene }, buildings] = await Promise.all([
     import('./vendor/three/three.module.min.js'),
     import('./vendor/three/OrbitControls.js'),
-    import('./map3d-scene.js'),
+    import('./map3d-scene.js?v=20261212b'),
     fetch(DATA_URL, { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status} for ${DATA_URL}`); return r.json(); })
   ]);
   if (settled) return;
