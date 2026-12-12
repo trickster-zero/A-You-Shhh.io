@@ -1,11 +1,11 @@
 // UI wiring only. Rules live in engine.js, parsing in parser.js, storage in store.js.
 // During a session the page is built only from engine.view(), so it can't show anything early.
-import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261211c';
-import { parseCasebook } from './parser.js?v=20261211c';
-import * as engine from './engine.js?v=20261211c';
-import { createStore } from './store.js?v=20261211c';
-import { createSpeech } from './speech.js?v=20261211c';
-import { recordingSupported, startRecording, listRecordings, deleteRecording, forgetRecordings, fileNameFor } from './recorder.js?v=20261211c';
+import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261212a';
+import { parseCasebook } from './parser.js?v=20261212a';
+import * as engine from './engine.js?v=20261212a';
+import { createStore } from './store.js?v=20261212a';
+import { createSpeech } from './speech.js?v=20261212a';
+import { recordingSupported, startRecording, listRecordings, deleteRecording, forgetRecordings, fileNameFor } from './recorder.js?v=20261212a';
 
 /* ======================= DOM helpers ======================= */
 export function h(tag, attrs = {}, kids = []) {
@@ -628,6 +628,7 @@ function announce(text, error = false) {
 function reportView(r) {
   return h('div', { class: 'report' }, [
     h('p', {}, `${r.cases.length} case${r.cases.length === 1 ? '' : 's'} found in ${r.name}. Each case is read from its own pages only.`),
+    r.ocr ? h('p', {}, 'The text was read from page pictures, so a few words may be wrong. Each exhibit still shows its original page.') : null,
     r.cases.length ? h('details', { class: 'warn' }, [
       h('summary', {}, 'Pages per case'),
       h('ul', {}, r.cases.map(c => h('li', {}, `${c.caseNumber ? `${c.caseNumber}. ` : ''}${c.title || 'Untitled case'}: ${pageRange(c)}`)))
@@ -644,13 +645,16 @@ async function onImport(file, status, input) {
   input.disabled = true;
   try {
     say(`Reading ${file.name}…`);
-    const { bytes, numPages, pages: raw } = await readPdf(file, { onProgress: (n, t) => say(`Reading page ${n} of ${t}…`) });
+    const { bytes, numPages, pages: raw, ocr } = await readPdf(file, {
+      onProgress: (n, t) => say(`Reading page ${n} of ${t}…`),
+      onOcrProgress: (n, t) => say(n ? `This PDF is page pictures, so the text is being read from them: page ${n} of ${t}. Large books take several minutes; keep this tab open.` : 'This PDF is page pictures. Loading the text reader…')
+    });
     const sourceId = sourceIdFor(file.name, file.size, numPages);
     const pages = buildPages(raw, { sideColumn: app.store.settings().sideColumn });
     const { cases, warnings } = parseCasebook(pages, { source: { id: sourceId, name: file.name } });
     app.store.replaceSource(sourceId, cases);
     await rememberPdf(sourceId, bytes);
-    app.report = { name: file.name, cases: cases.map(c => ({ id: c.id, title: c.title, caseNumber: c.caseNumber, firstPage: c.firstPage, lastPage: c.lastPage })), warnings };
+    app.report = { name: file.name, ocr, cases: cases.map(c => ({ id: c.id, title: c.title, caseNumber: c.caseNumber, firstPage: c.firstPage, lastPage: c.lastPage })), warnings };
     renderLibrary();
     announce(cases.length ? `Imported ${cases.length} case${cases.length === 1 ? '' : 's'} from ${file.name}.` : `No cases were found in ${file.name}.`, !cases.length);
   } catch (err) {
@@ -1005,7 +1009,7 @@ function reopenPrompt(c) {
 /* ---------- ?test ---------- */
 async function runBrowserTests() {
   main.replaceChildren(h('p', { class: 'loading' }, 'Running tests…'));
-  const { runTests } = await import('../tests/tests.js?v=20261211c');
+  const { runTests } = await import('../tests/tests.js?v=20261212a');
   const results = await runTests({ render: v => renderView(v, {}) });
   const passed = results.filter(r => r.pass).length;
   main.replaceChildren(

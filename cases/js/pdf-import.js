@@ -250,8 +250,8 @@ export function loadPdfJs() {
   return loading;
 }
 
-/** Reads a PDF File in the browser. Returns { bytes, numPages, pages: raw pages for buildPages }. */
-export async function readPdf(file, { onProgress } = {}) {
+/** Reads a PDF File in the browser. Returns { bytes, numPages, pages: raw pages for buildPages, ocr: true when read from page pictures }. */
+export async function readPdf(file, { onProgress, onOcrProgress } = {}) {
   const lib = await loadPdfJs();
   const bytes = new Uint8Array(await file.arrayBuffer());
   const doc = await lib.getDocument({ data: bytes.slice() }).promise;
@@ -271,8 +271,19 @@ export async function readPdf(file, { onProgress } = {}) {
     page.cleanup();
     onProgress?.(n, doc.numPages);
   }
-  await doc.destroy();
-  return { bytes, numPages: pages.length, pages };
+  // Picture-only PDF (scanned, or slides saved as images): read the text from the page pictures instead.
+  let ocr = false;
+  const { needsOcr, ocrPages } = await import('./ocr.js?v=20261212a');
+  if (needsOcr(pages)) {
+    ocr = true;
+    const todo = pages.filter(p => p.items.reduce((k, it) => k + it.str.trim().length, 0) < 15).map(p => p.page);
+    onOcrProgress?.(0, todo.length);
+    try {
+      const read = await ocrPages(doc, todo, { onProgress: onOcrProgress });
+      for (const p of pages) if (read.has(p.page)) p.items = read.get(p.page);
+    } finally { await doc.destroy(); }
+  } else await doc.destroy();
+  return { bytes, numPages: pages.length, pages, ocr };
 }
 
 const docCache = new Map();
