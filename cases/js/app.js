@@ -1,11 +1,11 @@
 // UI wiring only. Rules live in engine.js, parsing in parser.js, storage in store.js.
 // During a session the page is built only from engine.view(), so it can't show anything early.
-import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261212a';
-import { parseCasebook } from './parser.js?v=20261212a';
-import * as engine from './engine.js?v=20261212a';
-import { createStore } from './store.js?v=20261212a';
-import { createSpeech } from './speech.js?v=20261212a';
-import { recordingSupported, startRecording, listRecordings, deleteRecording, forgetRecordings, fileNameFor } from './recorder.js?v=20261212a';
+import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261212b';
+import { parseCasebook } from './parser.js?v=20261212b';
+import * as engine from './engine.js?v=20261212b';
+import { createStore } from './store.js?v=20261212b';
+import { createSpeech } from './speech.js?v=20261212b';
+import { recordingSupported, startRecording, listRecordings, deleteRecording, forgetRecordings, fileNameFor } from './recorder.js?v=20261212b';
 
 /* ======================= DOM helpers ======================= */
 export function h(tag, attrs = {}, kids = []) {
@@ -455,6 +455,9 @@ function boot() {
   });
   app.speech.setRate(settings.rate);
   app.speech.setEnabled(settings.readAloud);
+  // The voice stops on Esc, and as soon as you start typing your own answer.
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && app.speech.state !== 'idle') { app.speech.stop(); e.preventDefault(); } });
+  document.addEventListener('input', e => { if (app.speech.state !== 'idle' && e.target.matches?.('textarea, input[type="text"]')) app.speech.stop(); });
   window.addEventListener('pagehide', () => { app.speech.stop(); clearTimeout(app.notesTimer); saveNotes(); });
   renderLibrary();
 }
@@ -897,7 +900,7 @@ function speechBar() {
   ui.play = btn('Repeat', () => s.replay(), { class: 'btn btn-quiet', 'aria-label': 'Read the last line again' });
   ui.pause = btn('Pause', () => s.pause(), { class: 'btn btn-quiet' });
   ui.resume = btn('Resume', () => s.resume(), { class: 'btn btn-quiet' });
-  ui.stop = btn('Stop', () => s.stop(), { class: 'btn btn-quiet' });
+  ui.stop = btn('Stop voice', () => s.stop(), { class: 'btn btn-quiet speech-stop', 'aria-keyshortcuts': 'Escape', title: 'Stop reading (Esc)' });
   const rate = h('select', { id: 'rate', onchange: e => { s.setRate(e.target.value); app.store.setSettings({ rate: +e.target.value }); } },
     [0.8, 1, 1.2, 1.5].map(r => h('option', { value: String(r), selected: settings.rate === r ? true : null }, `${r}×`)));
   const on = h('input', { type: 'checkbox', id: 'read-toggle', checked: s.enabled ? true : null, onchange: e => { s.setEnabled(e.target.checked); app.store.setSettings({ readAloud: e.target.checked }); updateSpeechBar(s.state); } });
@@ -916,6 +919,7 @@ function updateSpeechBar(state) {
   const ui = app.ui;
   if (!ui?.pause) return;
   const enabled = app.speech.enabled;
+  ui.stop.closest('.speech-bar')?.classList.toggle('is-speaking', enabled && state !== 'idle');
   ui.play.disabled = !enabled;
   ui.pause.disabled = !enabled || state !== 'speaking';
   ui.resume.disabled = !enabled || state !== 'paused';
@@ -1009,7 +1013,7 @@ function reopenPrompt(c) {
 /* ---------- ?test ---------- */
 async function runBrowserTests() {
   main.replaceChildren(h('p', { class: 'loading' }, 'Running tests…'));
-  const { runTests } = await import('../tests/tests.js?v=20261212a');
+  const { runTests } = await import('../tests/tests.js?v=20261212b');
   const results = await runTests({ render: v => renderView(v, {}) });
   const passed = results.filter(r => r.pass).length;
   main.replaceChildren(

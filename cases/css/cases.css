@@ -254,3 +254,13 @@ dialog.viewer::backdrop { background: rgba(0, 0, 0, 0.85); }
   .field-row { flex-direction: column; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* While the interviewer is talking, the stop button is the obvious control. */
+.speech-bar.is-speaking .speech-stop { order: -1; min-height: 40px; padding: 4px 16px; font-size: 0.9rem; font-weight: 600; background: var(--ember); border-color: var(--ember); color: var(--night); box-shadow: 0 0 0 3px rgba(232, 176, 75, 0.25); }
+.speech-bar.is-speaking .speech-stop::after { content: "Esc"; margin-left: 8px; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; font-size: 0.7rem; font-weight: 500; opacity: 0.75; }
+.speech-bar.is-speaking .speech-stop:hover { background: var(--wood); border-color: var(--wood); }
+@media (prefers-reduced-motion: no-preference) {
+  .speech-bar.is-speaking .speech-stop { animation: speech-pulse 1.6s ease-in-out infinite; }
+  @keyframes speech-pulse { 50% { box-shadow: 0 0 0 6px rgba(232, 176, 75, 0.08); } }
+}
+@media (hover: none) { .speech-bar.is-speaking .speech-stop::after { content: none; } }

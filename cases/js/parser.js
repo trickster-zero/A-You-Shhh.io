@@ -1,8 +1,8 @@
 // Parser: pure functions, no DOM. Turns laid-out pages (from pdf-import.js) into case objects.
 // Headings are matched with the patterns in HEADINGS. If your casebook uses other words, edit them there.
 // Missing required pieces become warnings. The parser never invents content.
-import { fnv } from './pdf-import.js?v=20261212a';
-import { isSlideCasebook, parseSlideCasebook, isRossCasebook, parseRossCasebook } from './duke.js?v=20261212a';
+import { fnv } from './pdf-import.js?v=20261212b';
+import { isSlideCasebook, parseSlideCasebook, isRossCasebook, parseRossCasebook } from './duke.js?v=20261212b';
 
 const head = words => new RegExp(`^(?:${words})\\s*(?:[:\\-–—]\\s*(.*))?$`, 'i');
 
