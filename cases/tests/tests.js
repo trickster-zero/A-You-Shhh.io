@@ -1,11 +1,11 @@
 // Tests for the case practice app. Fixtures are fictional and built in code; no PDFs are used.
 // Browser: cases/index.html?test     Node: node cases/tests/tests.js
-import { buildPages, groupLines } from '../js/pdf-import.js?v=20261212b';
-import { ocrItems, needsOcr } from '../js/ocr.js?v=20261212b';
-import { parseCasebook, splitCases, matchByKeywords } from '../js/parser.js?v=20261212b';
-import * as engine from '../js/engine.js?v=20261212b';
-import { createStore, memoryStorage, buildProgressExport } from '../js/store.js?v=20261212b';
-import { frameworkText, newFramework } from '../js/app.js?v=20261212b';
+import { buildPages, groupLines } from '../js/pdf-import.js?v=20261212c';
+import { ocrItems, needsOcr } from '../js/ocr.js?v=20261212c';
+import { parseCasebook, splitCases, matchByKeywords } from '../js/parser.js?v=20261212c';
+import * as engine from '../js/engine.js?v=20261212c';
+import { createStore, memoryStorage, buildProgressExport } from '../js/store.js?v=20261212c';
+import { frameworkText, newFramework } from '../js/app.js?v=20261212c';
 
 /* ---------- fictional fixture: a two-column casebook, 3 pages ---------- */
 const W = 612, H = 792;

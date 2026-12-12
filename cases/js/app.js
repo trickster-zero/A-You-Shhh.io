@@ -1,11 +1,11 @@
 // UI wiring only. Rules live in engine.js, parsing in parser.js, storage in store.js.
 // During a session the page is built only from engine.view(), so it can't show anything early.
-import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261212b';
-import { parseCasebook } from './parser.js?v=20261212b';
-import * as engine from './engine.js?v=20261212b';
-import { createStore } from './store.js?v=20261212b';
-import { createSpeech } from './speech.js?v=20261212b';
-import { recordingSupported, startRecording, listRecordings, deleteRecording, forgetRecordings, fileNameFor } from './recorder.js?v=20261212b';
+import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261212c';
+import { parseCasebook } from './parser.js?v=20261212c';
+import * as engine from './engine.js?v=20261212c';
+import { createStore } from './store.js?v=20261212c';
+import { createSpeech } from './speech.js?v=20261212c';
+import { recordingSupported, startRecording, listRecordings, deleteRecording, forgetRecordings, fileNameFor } from './recorder.js?v=20261212c';
 
 /* ======================= DOM helpers ======================= */
 export function h(tag, attrs = {}, kids = []) {
@@ -84,6 +84,13 @@ export function renderView(v, on = {}, ui = {}) {
       ]);
     }
     const mine = entry.who === 'you';
+    if (entry.kind === 'prompt' && !mine) {
+      return h('li', { class: 'msg msg-interviewer kind-prompt' }, [
+        h('p', { class: 'who' }, 'Interviewer · Prompt'),
+        h('p', { class: 'msg-text msg-pointer' }, 'Here is your case. The full prompt is under Case facts.'),
+        btn('Show prompt', () => mat.select('facts', true), { class: 'btn btn-quiet btn-small' })
+      ]);
+    }
     return h('li', { class: `msg ${mine ? 'msg-you' : 'msg-interviewer'} kind-${entry.kind}` }, [
       h('p', { class: 'who' }, mine ? 'You' : `Interviewer${KIND_LABEL[entry.kind] ? ` · ${KIND_LABEL[entry.kind]}` : ''}`),
       h('p', { class: 'msg-text' }, entry.text)
@@ -121,10 +128,25 @@ function material(v, on, ui) {
 
   const panelFor = t => {
     if (t.id === 'facts') {
-      return facts.length ? h('ol', { class: 'fact-list' }, facts.map(e => h('li', { class: `fact kind-${e.kind}` }, [
-        h('p', { class: 'who' }, KIND_LABEL[e.kind] || 'Interviewer'),
-        h('p', { class: 'msg-text' }, e.text)
-      ]))) : h('p', { class: 'empty' }, 'Nothing yet.');
+      return facts.length ? h('ol', { class: 'fact-list' }, facts.map(e => {
+        const li = h('li', { class: `fact kind-${e.kind}` }, [
+          h('p', { class: 'who' }, KIND_LABEL[e.kind] || 'Interviewer'),
+          h('p', { class: 'msg-text' }, e.text)
+        ]);
+        if (e.kind === 'prompt' && e.text.length > 320) {
+          const open = ui.promptOpen;
+          li.classList.toggle('is-folded', !open);
+          const fold = h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': open ? 'true' : 'false' }, open ? 'Show less' : 'Show full prompt');
+          fold.addEventListener('click', () => {
+            const nowOpen = li.classList.toggle('is-folded') === false;
+            fold.textContent = nowOpen ? 'Show less' : 'Show full prompt';
+            fold.setAttribute('aria-expanded', String(nowOpen));
+            on.promptFold?.(nowOpen);
+          });
+          li.append(fold);
+        }
+        return li;
+      })) : h('p', { class: 'empty' }, 'Nothing yet.');
     }
     if (t.id === 'framework') return frameworkBuilder(ui.framework, { editable: fwOpen, onChange: () => on.fwChange?.() });
     if (t.id === 'notes') {
@@ -201,11 +223,15 @@ function controls(v, on, ui = {}) {
   switch (v.stage) {
     case 'intro':
       return [
-        textForm({ id: 'ask', label: 'Ask a clarifying question', submit: 'Ask', onSubmit: t => on.ask?.(t), primary: true }),
-        h('div', { class: 'row' }, btn('Ready to structure', () => on.toFramework?.(), { class: 'btn btn-primary' }))
+        h('div', { class: 'next-step' }, [
+          h('p', {}, 'Have what you need? Move on to your framework.'),
+          btn('Ready to structure', () => on.toFramework?.(), { class: 'btn btn-primary' })
+        ]),
+        textForm({ id: 'ask', label: 'Ask a clarifying question', submit: 'Ask', onSubmit: t => on.ask?.(t), primary: true })
       ];
     case 'framework':
       return [
+        h('div', { class: 'fw-timer', id: 'fw-timer', role: 'timer', 'aria-live': 'off' }, [h('span', { class: 'fw-timer-label' }, 'Framework time'), h('strong', { class: 'fw-timer-value' }, '')]),
         frameworkForm(on, ui),
         recBlock('framework', on, ui),
         hintBlock(v, v.framework.hintAvailable, 'Framework hint', () => on.hint?.()),
@@ -444,8 +470,22 @@ const now = () => new Date().toISOString();
 const pageRange = c => (c.firstPage ? (c.lastPage && c.lastPage !== c.firstPage ? `pages ${c.firstPage}–${c.lastPage}` : `page ${c.firstPage}`) : '');
 const mount = (...nodes) => main.replaceChildren(...nodes.filter(Boolean));
 
+/* Light or dark: your choice is kept on this device; with none saved it follows the system setting. */
+function setupTheme() {
+  const root = document.documentElement;
+  const saved = (() => { try { return localStorage.getItem('cases-theme'); } catch { return null; } })();
+  const theme = saved || (matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  root.dataset.theme = theme;
+  const b = h('button', { type: 'button', class: 'theme-toggle' });
+  const label = () => { const light = root.dataset.theme === 'light'; b.textContent = light ? 'Dark mode' : 'Light mode'; b.setAttribute('aria-label', light ? 'Switch to dark mode' : 'Switch to light mode'); };
+  b.addEventListener('click', () => { root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light'; try { localStorage.setItem('cases-theme', root.dataset.theme); } catch {} label(); });
+  label();
+  document.body.append(b);
+}
+
 function boot() {
   main = document.getElementById('cases-app');
+  setupTheme();
   if (new URLSearchParams(location.search).has('test')) return runBrowserTests();
   app.store = createStore();
   const settings = app.store.settings();
@@ -792,6 +832,7 @@ function act(type, extra = {}) {
 }
 
 const handlers = {
+  promptFold: open => { if (app.session) app.session.promptOpen = open; },
   ask: t => act('ask', { text: t }),
   toFramework: () => act('toFramework'),
   hint: () => act('hint'),
@@ -877,7 +918,10 @@ function renderSession() {
   if (v.stage === 'framework' && ses.lastStage !== 'framework') ses.tab = 'framework';
   if (ses.lastStage === 'framework' && v.stage !== 'framework' && ses.tab === 'framework') ses.tab = 'facts';
   ses.lastStage = v.stage;
-  const view = renderView(v, handlers, { tab: ses.tab, notes: ses.notes, framework: ses.framework, rec: ses.rec });
+  // Framework timer: starts 3 seconds after the framework step opens and stops when you leave it.
+  if (v.stage === 'framework' && ses.fwStart == null) ses.fwStart = Date.now() + 3000;
+  if (v.stage !== 'framework' && ses.fwStart != null && ses.fwEnd == null) ses.fwEnd = Date.now();
+  const view = renderView(v, handlers, { tab: ses.tab, notes: ses.notes, framework: ses.framework, rec: ses.rec, promptOpen: ses.promptOpen });
   main.classList.add('wrap-wide');
   document.body.classList.add('in-session');
   main.replaceChildren(view);
@@ -889,6 +933,24 @@ function renderSession() {
   const target = keep && !keep.disabled && (keep.matches('input[type="checkbox"]') || keep.id === 'ask' || /^fw-/.test(keep.id)) ? keep : view.querySelector('[data-primary]') || view.querySelector('#ask') || view.querySelector('.head-actions > .btn');
   target?.focus();
   fillExhibits(view, c);
+  runFwTimer(ses);
+}
+
+function runFwTimer(ses) {
+  clearInterval(app.fwTimer);
+  const el = document.getElementById('fw-timer');
+  if (!el || ses.fwStart == null || ses.fwEnd != null) return;
+  const val = el.querySelector('.fw-timer-value'), label = el.querySelector('.fw-timer-label');
+  const tick = () => {
+    if (!el.isConnected) { clearInterval(app.fwTimer); return; }
+    const ms = Date.now() - ses.fwStart;
+    if (ms < 0) { label.textContent = 'Timer starts in'; val.textContent = String(Math.ceil(-ms / 1000)); el.classList.add('is-waiting'); return; }
+    const t = Math.floor(ms / 1000);
+    label.textContent = 'Framework time'; el.classList.remove('is-waiting');
+    val.textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  };
+  tick();
+  app.fwTimer = setInterval(tick, 250);
 }
 
 function speakAll(out) { for (const o of out) app.speech.speak(o.speak); }
@@ -1013,7 +1075,7 @@ function reopenPrompt(c) {
 /* ---------- ?test ---------- */
 async function runBrowserTests() {
   main.replaceChildren(h('p', { class: 'loading' }, 'Running tests…'));
-  const { runTests } = await import('../tests/tests.js?v=20261212b');
+  const { runTests } = await import('../tests/tests.js?v=20261212c');
   const results = await runTests({ render: v => renderView(v, {}) });
   const passed = results.filter(r => r.pass).length;
   main.replaceChildren(
