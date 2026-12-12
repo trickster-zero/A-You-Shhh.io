@@ -2,7 +2,7 @@
 // Headings are matched with the patterns in HEADINGS. If your casebook uses other words, edit them there.
 // Missing required pieces become warnings. The parser never invents content.
 import { fnv } from './pdf-import.js?v=20261212a';
-import { isSlideCasebook, parseSlideCasebook } from './duke.js?v=20261212a';
+import { isSlideCasebook, parseSlideCasebook, isRossCasebook, parseRossCasebook } from './duke.js?v=20261212a';
 
 const head = words => new RegExp(`^(?:${words})\\s*(?:[:\\-–—]\\s*(.*))?$`, 'i');
 
@@ -129,6 +129,11 @@ export function parseCasebook(pages, { source = { id: 'local', name: 'casebook.p
   // Slide-style casebooks (a cover table per case, a header band on every slide) have their own reader.
   if (isSlideCasebook(pages)) {
     const slides = parseSlideCasebook(pages, { source });
+    if (slides) return slides;
+  }
+  // Slide casebooks with a "Case N – Name" header on every slide (the Ross layout).
+  if (isRossCasebook(pages)) {
+    const slides = parseRossCasebook(pages, { source });
     if (slides) return slides;
   }
   const segments = splitCases(pages);
