@@ -72,7 +72,9 @@
 
 <div class="warp" id="warp"></div>
 
-<script src="map.js" defer></script>
-<script src="npcs.js" defer></script>
+<!-- 3D map; it loads map.js and npcs.js itself when 3D is not available -->
+<script type="module" src="map3d.js"></script>
+<script nomodule src="map.js"></script>
+<script nomodule src="npcs.js"></script>
 </body>
 </html>
