@@ -1,11 +1,11 @@
 // UI wiring only. Rules live in engine.js, parsing in parser.js, storage in store.js.
 // During a session the page is built only from engine.view(), so it can't show anything early.
-import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261221a';
-import { parseCasebook } from './parser.js?v=20261221a';
-import * as engine from './engine.js?v=20261221a';
-import { createStore } from './store.js?v=20261221a';
-import { createSpeech } from './speech.js?v=20261221a';
-import { recordingSupported, startRecording, listRecordings, deleteRecording, forgetRecordings, fileNameFor } from './recorder.js?v=20261221a';
+import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261221b';
+import { parseCasebook } from './parser.js?v=20261221b';
+import * as engine from './engine.js?v=20261221b';
+import { createStore } from './store.js?v=20261221b';
+import { createSpeech } from './speech.js?v=20261221b';
+import { recordingSupported, startRecording, listRecordings, deleteRecording, forgetRecordings, fileNameFor } from './recorder.js?v=20261221b';
 
 /* ======================= DOM helpers ======================= */
 export function h(tag, attrs = {}, kids = []) {
@@ -159,7 +159,7 @@ function material(v, on, ui) {
     }
     const e = t.ex;
     const fig = h('figure', { class: 'exhibit fit-width', 'data-n': e.n, 'data-page': e.page ?? '' }, [
-      e.question?.text && !/^exhibit\s*#?\s*\d+\b/i.test(e.question.text) ? h('div', { class: 'exhibit-question' }, [h('p', { class: 'who' }, `${e.question.label} · for Exhibit ${e.n}`), h('p', { class: 'exhibit-question-text' }, e.question.text)]) : null,
+      e.question?.text && !/^exhibit\s*#?\s*\d+\b/i.test(e.question.text) && e.question.text !== v.current?.text ? h('div', { class: 'exhibit-question' }, [h('p', { class: 'who' }, `${e.question.label} · for Exhibit ${e.n}`), h('p', { class: 'exhibit-question-text' }, e.question.text)]) : null,
       h('div', { class: 'exhibit-tools' }, [
         h('span', { class: 'exhibit-name' }, [h('strong', {}, `Exhibit ${e.n}`), e.page ? ` · PDF page ${e.page}` : '']),
         btn('Fit height', () => { const w = fig.classList.toggle('fit-width'); fitBtn.textContent = w ? 'Fit height' : 'Fit width'; }, { class: 'btn btn-quiet btn-small' }),
@@ -193,7 +193,8 @@ function material(v, on, ui) {
     const panel = h('div', { role: 'tabpanel', id: `panel-${t.id}`, class: 'mat-panel', 'aria-labelledby': `tab-${t.id}` }, panelFor(t));
     panels.set(t.id, panel);
   }
-  el.append(list, ...panels.values());
+  const cq = v.current?.text ? h('div', { class: 'current-question', 'aria-live': 'polite' }, [h('p', { class: 'who' }, v.current.label), h('p', { class: 'current-question-text' }, v.current.text)]) : null;
+  el.append(...[cq, list, ...panels.values()].filter(Boolean));
 
   function select(id, reveal = false) {
     if (!panels.has(id)) return;
@@ -526,7 +527,8 @@ function boot() {
   const settings = app.store.settings();
   app.speech = createSpeech({
     onCaption: text => { if (app.ui?.caption) app.ui.caption.textContent = text; },
-    onState: s => updateSpeechBar(s)
+    onState: s => updateSpeechBar(s),
+    voiceName: settings.voice || ''
   });
   app.speech.setRate(settings.rate);
   app.speech.setEnabled(settings.readAloud);
@@ -1085,10 +1087,20 @@ function speechBar() {
   const bar = h('div', { class: 'speech-bar', role: 'group', 'aria-label': 'Read aloud' }, s.supported ? [
     h('div', { class: 'field check' }, [on, h('label', { for: 'read-toggle' }, 'Read aloud')]),
     ui.play, ui.pause, ui.resume, ui.stop,
-    h('div', { class: 'field inline' }, [h('label', { for: 'rate' }, 'Speed'), rate])
+    h('div', { class: 'field inline' }, [h('label', { for: 'rate' }, 'Speed'), rate]),
+    voicePicker(s)
   ] : [h('p', { class: 'banner' }, "This browser can't read text aloud, so the interviewer's lines appear as text only.")]);
   updateSpeechBar(s.state);
   return bar;
+}
+
+/* Voices on this device, most natural first. Kept on this device once chosen. */
+function voicePicker(s) {
+  const list = s.voices().slice(0, 15);
+  if (list.length < 2) return null;
+  const sel = h('select', { id: 'voice', onchange: e => { s.setVoice(e.target.value); app.store.setSettings({ voice: e.target.value }); s.stop(); s.speak('This is how I will sound in your case.'); } },
+    list.map(v => h('option', { value: v.name, selected: v.name === s.voiceName ? true : null }, `${v.name} · ${v.lang}`)));
+  return h('div', { class: 'field inline' }, [h('label', { for: 'voice' }, 'Voice'), sel]);
 }
 
 function updateSpeechBar(state) {
@@ -1189,7 +1201,7 @@ function reopenPrompt(c) {
 /* ---------- ?test ---------- */
 async function runBrowserTests() {
   main.replaceChildren(h('p', { class: 'loading' }, 'Running tests…'));
-  const { runTests } = await import('../tests/tests.js?v=20261221a');
+  const { runTests } = await import('../tests/tests.js?v=20261221b');
   const results = await runTests({ render: v => renderView(v, {}) });
   const passed = results.filter(r => r.pass).length;
   main.replaceChildren(

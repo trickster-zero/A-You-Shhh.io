@@ -1,7 +1,7 @@
 // Interview flow as a pure state machine. No DOM, no storage, no timers.
 // The UI renders only view(caseObj, state). Anything the stage doesn't allow never enters the view,
 // so answers, hints and numbers cannot reach the page early.
-import { matchByKeywords } from './parser.js?v=20261221a';
+import { matchByKeywords } from './parser.js?v=20261221b';
 
 export const NOT_IN_MATERIALS = "That isn't in the case materials.";
 export const RUBRIC = ['structure', 'math', 'synthesis', 'communication'];
@@ -290,7 +290,7 @@ export function view(c, s) {
     clarify: { asked: [...(s.asked || [])], topics: TOPICS.map(t => ({ id: t.id, label: t.label, gbot: !!t.gbot })) },
     log: s.log.map(e => ({ ...e })),
     current: q ? {
-      n: q.n, label: labelOf(q), kind: /brainstorm/i.test(`${q.label} ${q.text}`.slice(0, 80)) ? 'brainstorm' : 'question',
+      n: q.n, label: labelOf(q), text: /^exhibit\s*#?\s*\d+\b[^\n]*$/i.test(String(q.text || '').split(/\n\s*\n/)[0].trim()) ? '' : String(q.text || '').split(/\n\s*\n/)[0].trim(), kind: /brainstorm/i.test(`${q.label} ${q.text}`.slice(0, 80)) ? 'brainstorm' : 'question',
       hintsLeft: Math.max(0, (q.hints || []).length - (s.hints.q[q.n] || 0)),
       hintsUsed: s.hints.q[q.n] || 0,
       canAskData: (q.framework || []).some(r => r.givenOnRequest)

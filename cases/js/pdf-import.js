@@ -273,7 +273,7 @@ export async function readPdf(file, { onProgress, onOcrProgress } = {}) {
   }
   // Picture-only PDF (scanned, or slides saved as images): read the text from the page pictures instead.
   let ocr = false;
-  const { needsOcr, ocrPages } = await import('./ocr.js?v=20261221a');
+  const { needsOcr, ocrPages } = await import('./ocr.js?v=20261221b');
   if (needsOcr(pages)) {
     ocr = true;
     const todo = pages.filter(p => p.items.reduce((k, it) => k + it.str.trim().length, 0) < 15).map(p => p.page);

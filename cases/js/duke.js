@@ -6,8 +6,8 @@
 // Under the header, boxed column headings ("Prompt", "Interviewer Guidance") split the slide into columns.
 // Primers, sample frameworks and other pages that don't belong to a case are skipped.
 // Pure functions, no DOM. Pages come from buildPages() and carry their raw text items.
-import { groupLines, fnv } from './pdf-import.js?v=20261221a';
-import { parseClarifying, joinText } from './parser.js?v=20261221a';
+import { groupLines, fnv } from './pdf-import.js?v=20261221b';
+import { parseClarifying, joinText } from './parser.js?v=20261221b';
 
 const LOGO = /^(?:duke|fuqua|duke\s*fuqua|school of business|duke\s*fuqua\s*school of business)$/i;
 const PAGE_NO = /^(?:page\s*)?\d{1,4}$/i;
