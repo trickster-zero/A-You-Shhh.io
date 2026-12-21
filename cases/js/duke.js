@@ -375,7 +375,7 @@ export function parseRossCasebook(pages, { source = { id: 'local', name: 'casebo
     if (!cur._hname) { cur._hname = h.name; cur.title = h.name; cur.caseNumber = String(h.num); }
     readRossSlide(cur, p, lines.filter(l => l !== h.line && !(PAGE_NUM(l) && l.y > p.height * 0.85)));
   }
-  const done = cases.map(c => { const s = c._style; delete c._style; delete c._hname; delete c._last; const f = finish(c); if (s) f.style = s; return f; })
+  const done = cases.map(c => { const s = c._style; delete c._style; delete c._hname; delete c._last; delete c._ask; const f = finish(c); if (s) f.style = s; return f; })
     .filter(c => c.prompt || c.questions.length);
   if (!done.length) return null;
   const warnings = done.flatMap(c => c.warnings.map(message => ({ caseId: c.id, title: c.title, message })));
@@ -409,6 +409,9 @@ function readRossSlide(c, p, lines) {
   const text = blockText(body);
   const entries = text.split('\n').filter(e => e.trim());
   let m;
+  // A line in quotes on a notes or framework slide is what the interviewer says next, often the question for the
+  // exhibit on the following slide ("…let them…, then provide the following info: “Based on the following exhibit…”").
+  if (!/^(?:case\s+)?prompt\b|^exhibit\b/i.test(title)) { const qm = /[“"]([^”"]{30,600})[”"]/.exec(text.replace(/\n/g, ' ')); if (qm) c._ask = qm[1].trim(); }
 
   if (/^(?:case\s+)?prompt\b|^(?:case\s+)?(?:background|introduction|overview)$/i.test(title)) {
     // Some prompt slides also carry "Clarifying Information" lower down, under its own large heading.
@@ -468,6 +471,7 @@ function readRossSlide(c, p, lines) {
     const guide = /\bguidance\b|\bnotes?\b|\banswers?\b|\bsolution\b/i.test(rest);
     const q = step(c, 'exhibit', n, guide ? '' : rest);
     c._last = q;
+    if (!guide && !q.text && c._ask) { q.text = c._ask; c._ask = ''; }
     if (!guide) {
       if (!c.exhibits.some(e => e.n === n)) c.exhibits.push({ n, page: p.page, stage: null, description: '', _q: q });
       return;                                                        // the exhibit is shown as a picture of its page
@@ -484,8 +488,193 @@ function readRossSlide(c, p, lines) {
     c.questions.push(q);
   }
   c._last = q;
+  if (!q.text && c._ask && !ask.length) { q.text = c._ask; c._ask = ''; }
   const asked = ask.map(strip).join(' ').trim();
   if (asked && !q.text) q.text = asked;
   if (info.length) q._info = joinText(q._info || '', info.map(strip).join('\n'), true);
   if (answer.length || (!info.length && asked && q.text !== asked)) q.answer = joinText(q.answer, (answer.length ? answer : ask).join('\n').trim(), true);
+}
+
+/* ======================= Darden-style casebooks ======================= */
+// A cover slide per case ("Firm | Round 1 | Industry"), then slides that each carry "01 | CASE: NAME" and
+// labelled blocks: Clarifying Information (question? answer), Prompt, How to Move Forward, Framework Guidance,
+// Question N, Answer / Guidance, EXHIBIT N, Exhibit Guidance, BRAINSTORM, CONCLUSION, Recommendation.
+// The index table near the front gives each case's difficulty (Quant / Qual / Overall) and first page.
+
+const DARDEN_HEAD = /^(\d\s?\d)\s*\|\s*(?:CASES?\s*:?\s*)?([A-Z][A-Z .&'’\-]*)$/;
+const DARDEN_COVER = /^([^|]{2,40})\|\s*((?:[a-z]+\s+)?round(?:\s*\d)?|\d)\s*\|\s*(.{2,40})$/i;
+const DARDEN_NOISE = /^(?:uva\s+)?darden school of business\b.*casebook$|^(?:uva )?darden case book\b/i;
+const DH = [
+  ['skip', /^interviewer feedback form\b/i],
+  ['behavioral', /^(?:.*\s)?behaviou?ral\s*$|^(?:.*\s)?behaviou?ral\s+interview\b/i],
+  ['clar', /^clarifying (?:information|questions?)\s*:?\s*(.*)$/i],
+  ['prompt', /^(?:case\s+)?prompt\s*(?:#\s*\d+)?\s*:?\s*(.*)$/i],
+  ['moveon', /^how to move forward\s*:?\s*(.*)$/i],
+  ['fw', /^framework guidance\s*:?\s*(.*)$/i],
+  ['bsguide', /^brainstorming guidance\s*:?\s*(.*)$/i],
+  ['bsprompt', /^brainstorming prompt\s*:?\s*(.*)$/i],
+  ['exguide', /^(?:exhibit\s*(\d{1,2})?\s*(?:&\s*question\s*)?guidance|exhibit & question guidance)\s*:?\s*(.*)$/i],
+  ['qguide', /^(?:question\s*\d{1,2}[a-z]?\s+guidance|conclusion guidance)\s*:?\s*(.*)$/i],
+  ['answer', /^(?:answer|guidance|solution)\s*:?\s*(.*)$/i],
+  ['bonus', /^bonus question\s*:?\s*(.*)$/i],
+  ['question', /^question\s*(\d{1,2}[a-z]?)\s*:?\s*(.*)$/i],
+  ['exhibit', /^exhibit\s*(\d{1,2})\b\s*[:\-–—]?\s*(.*)$/i],
+  ['brainstorm', /^brainstorm(?:ing)?\s*:?\s*$/i],
+  ['conclusion', /^conclusion\s*:?\s*$/i],
+  ['rec', /^recommendation\s*:?\s*(.*)$/i]
+];
+const QUOTE = /[“"]([^”"]{30,600})[”"]/;
+
+export function isDardenCasebook(pages) {
+  let n = 0;
+  for (const p of pages) if (pageLines(p).some(l => DARDEN_HEAD.test(l.text.trim()))) n++;
+  return n >= 3;
+}
+
+function dardenIndex(pages) {
+  // "National Express Trucking (N)* Bain & Co. Transportation 1 1 2 1 48" -> page 48: quant 1, qual 2, overall 1
+  const byPage = {};
+  for (const p of pages.slice(0, 12)) for (const l of pageLines(p)) {
+    const m = /^(.+?)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d{1,3})$/.exec(l.text.trim());
+    if (m) byPage[+m[6]] = { round: +m[2], quant: +m[3], qual: +m[4], overall: +m[5], name: m[1].replace(/\s*\([NR]\)\*?/g, '').trim() };
+  }
+  return byPage;
+}
+
+export function parseDardenCasebook(pages, { source = { id: 'local', name: 'casebook.pdf' } } = {}) {
+  const index = dardenIndex(pages);
+  const cases = [];
+  let cur = null;
+  for (const p of pages) {
+    // The raw page, not the cleaned one: the cleaner drops lines that repeat on many pages, like "Question 3:".
+    const lines = pageLines(p).map(l => l.text.trim()).filter(Boolean);
+    const head = lines.map(t => DARDEN_HEAD.exec(t)).find(Boolean);
+    const coverLine = lines.length <= 5 ? lines.find(t => DARDEN_COVER.test(t)) : null;
+    if (coverLine && !head) {
+      const m = DARDEN_COVER.exec(coverLine);
+      const name = lines.find(t => t !== coverLine && !PAGE_NO.test(t)) || '';
+      const ix = index[p.page] || {};
+      cur = newCase({ name: name.trim(), industry: m[3].trim(), type: '', difficulty: ix.overall ?? null, quant: ix.quant }, p.page, source);
+      cur._firm = m[1].trim(); cur._round = m[2]; cur._mode = null; cur._q = null; cur._pendingEx = []; cur._ask = '';
+      cases.push(cur);
+      continue;
+    }
+    if (!cur || !head) { if (cur && lines.some(t => /^interviewer feedback form/i.test(t))) cur._mode = 'skip'; continue; }
+    if (!cur.caseNumber) cur.caseNumber = String(+head[1].replace(/\s/g, ''));
+    readDardenPage(cur, p, lines.filter(t => !DARDEN_HEAD.test(t) && !DARDEN_NOISE.test(t) && !DARDEN_COVER.test(t) && !PAGE_NO.test(t)));
+  }
+  const done = cases.map(c => {
+    // An exhibit never followed by a question becomes a step of its own.
+    for (const e of c._pendingEx) { const q = step(c, 'exhibit', e.n, e.title); e._q = q; if (!q.text && c._ask) { q.text = c._ask; c._ask = ''; } }
+    c.type = c.type || guessType(c);
+    for (const k of ['_firm', '_round', '_mode', '_q', '_pendingEx', '_ask']) delete c[k];
+    return finish(c);
+  });
+  if (!done.length) return null;
+  const warnings = done.flatMap(c => c.warnings.map(message => ({ caseId: c.id, title: c.title, message })));
+  return { cases: done, warnings };
+}
+
+function guessType(c) {
+  const t = `${c.prompt} ${c.frameworkHint}`.toLowerCase();
+  return /acqui|buy (?:a|the|out)|merger|private equity|invest in/.test(t) ? 'M&A / Investment'
+    : /enter|entry|new market|launch/.test(t) ? 'Market entry'
+    : /profit|cost|margin|revenue/.test(t) ? 'Profitability'
+    : /grow|growth/.test(t) ? 'Growth strategy' : '';
+}
+
+function readDardenPage(c, p, lines) {
+  c.pages.push(p.page);
+  c.lastPage = p.page;
+  if (c._mode === 'skip') return;
+  const add = (field, text) => { if (text) c[field] = joinText(c[field], text, true); };
+  const toQ = (key, text) => { if (!text) return; const q = c._q; if (!q) { add('recap', text); return; } q[key] = joinText(q[key], text, true); };
+  const quote = text => { const m = QUOTE.exec(text || ''); if (m) c._ask = m[1].trim(); };
+  const newQ = (label, text, kind = 'question') => {
+    const q = { n: 0, label, text: text || '', framework: [], answer: '', hints: [], transition: '', notes: '', _kind: kind, _num: 0, _title: '' };
+    c.questions.push(q);
+    c._q = q;
+    // Exhibits shown just before this question belong to it.
+    for (const e of c._pendingEx) e._q = q;
+    c._pendingEx = [];
+    if (!q.text && c._ask) { q.text = c._ask; c._ask = ''; }
+    return q;
+  };
+  for (const raw of lines) {
+    const t = raw.replace(/^[•●▪]\s*/, '');
+    let hit = null;
+    for (const [mode, re] of DH) { const m = re.exec(raw.trim()); if (m) { hit = { mode, m }; break; } }
+    if (hit) {
+      const { mode, m } = hit;
+      if (mode === 'skip') { c._mode = 'skip'; return; }
+      c._mode = mode;
+      if (mode === 'question') {
+        // "Question 2B" continues question 2 as a new step; a question line with its text on the same line keeps it.
+        newQ(`Question ${m[1].toUpperCase()}`, m[2]);
+        c._mode = 'qtext';
+      } else if (mode === 'exhibit') {
+        const n = +m[1];
+        if (!c.exhibits.some(e => e.n === n)) {
+          const e = { n, page: p.page, stage: null, description: m[2] ? m[2].replace(/^[:\-–—]\s*/, '') : '', _q: null, title: m[2] };
+          c.exhibits.push(e);
+          // An exhibit right after a question that has no answer yet goes with that question; otherwise with the next one.
+          if (c._q && !c._q.answer && c._q._kind !== 'exhibit') e._q = c._q; else c._pendingEx.push(e);
+        }
+        c._mode = 'exhibit';
+      } else if (mode === 'exguide') {
+        // Guidance for an exhibit that no question claimed: the exhibit becomes its own step.
+        const n = m[1] ? +m[1] : c._pendingEx.at(-1)?.n ?? c.exhibits.at(-1)?.n;
+        const pend = c._pendingEx.find(e => e.n === n);
+        if (pend) { const q = step(c, 'exhibit', n, pend.title || ''); pend._q = q; c._pendingEx = c._pendingEx.filter(e => e !== pend); c._q = q; if (!q.text && c._ask) { q.text = c._ask; c._ask = ''; } }
+        c._mode = 'answer';
+        toQ('answer', m[2]);
+      } else if (mode === 'brainstorm') { newQ('Brainstorm', '', 'brainstorm'); c._mode = 'bstext'; }
+      else if (mode === 'bsprompt') { if (!c._q || c._q._kind !== 'brainstorm') newQ('Brainstorm', '', 'brainstorm'); c._mode = 'bstext'; if (m[1]) c._q.text = joinText(c._q.text, m[1]); }
+      else if (mode === 'bsguide' || mode === 'qguide' || mode === 'answer') { c._mode = 'answer'; toQ('answer', m[m.length - 1]); }
+      else if (mode === 'bonus') { c._mode = 'answer'; toQ('answer', `Bonus question: ${m[1] || ''}`.trim()); }
+      else if (mode === 'clar') { /* a note may follow on the same line */ if (m[1] && !/^note\b/i.test(m[1])) c._clar.push(m[1]); }
+      else if (mode === 'prompt') add('prompt', m[1]);
+      else if (mode === 'fw' || mode === 'moveon') { const tx = m[1]; if (!c.questions.length) add('frameworkHint', tx); else toQ('transition', tx); quote(tx); }
+      else if (mode === 'rec') add('recommendation', m[1]);
+      continue;
+    }
+    switch (c._mode) {
+      case 'behavioral': break;                                    // behavioral questions are left out
+      case 'clar':
+        if (/^note\s*:/i.test(t)) break;
+        if (/^(?:your|our) client\b/i.test(t)) { c._mode = 'prompt'; add('prompt', t); break; }   // a prompt with no heading
+        if (/\?/.test(t)) { c._clar.push(`Q: ${t}`); break; }
+        {
+          const dm = /^([A-Z][^–—:?]{1,38}?)\s*[–—:]\s*(.+)$/.exec(t);                // "Product – The device…"
+          const last = c._clar[c._clar.length - 1];
+          // A wrapped line continues the item above; a new sentence starting with a capital starts a new fact.
+          if (dm) c._clar.push(`Q: ${dm[1].trim()}? ${dm[2]}`);
+          else if (last && (!/[.!]$/.test(last) || /^[a-z(]/.test(t))) c._clar[c._clar.length - 1] = joinText(last, t);
+          else { const topic = t.split(/[,.;(]/)[0].split(/\s+/).slice(0, 6).join(' '); c._clar.push(`Q: ${topic}? ${t}`); }
+        }
+        break;
+      case 'prompt': add('prompt', t); break;
+      case 'fw': case 'moveon':
+        if (!c.questions.length) add('frameworkHint', raw); else toQ('transition', raw);
+        quote(`${c.questions.length ? c._q?.transition : c.frameworkHint}`);
+        break;
+      case 'qtext': {
+        // The question's own words come first; a "Candidate should ask…" line is guidance.
+        if (/^(?:candidate|interviewee|the candidate|if the candidate|interviewer)\b/i.test(t)) { c._mode = 'answer'; toQ('answer', t); break; }
+        c._q.text = joinText(c._q.text, t);
+        break;
+      }
+      case 'bstext': {
+        const q = c._q;
+        // The brainstorm prompt is the opening sentence or two; what follows is the sample answer.
+        if (!q.text || (!/[.?]$/.test(q.text.trim()) && q.text.length < 400)) q.text = joinText(q.text, t);
+        else q.answer = joinText(q.answer, raw, true);
+        break;
+      }
+      case 'answer': toQ('answer', raw); break;
+      case 'exhibit': break;                                       // the exhibit is shown as a picture of its page
+      case 'conclusion': case 'rec': add('recommendation', raw); break;
+      default: break;
+    }
+  }
 }
