@@ -6,8 +6,8 @@
 // Under the header, boxed column headings ("Prompt", "Interviewer Guidance") split the slide into columns.
 // Primers, sample frameworks and other pages that don't belong to a case are skipped.
 // Pure functions, no DOM. Pages come from buildPages() and carry their raw text items.
-import { groupLines, fnv } from './pdf-import.js?v=20261212c';
-import { parseClarifying, joinText } from './parser.js?v=20261212c';
+import { groupLines, fnv } from './pdf-import.js?v=20261221a';
+import { parseClarifying, joinText } from './parser.js?v=20261221a';
 
 const LOGO = /^(?:duke|fuqua|duke\s*fuqua|school of business|duke\s*fuqua\s*school of business)$/i;
 const PAGE_NO = /^(?:page\s*)?\d{1,4}$/i;
@@ -294,7 +294,7 @@ function finish(c) {
   c.exhibits.sort((a, b) => a.n - b.n);
   for (const q of c.questions) {
     if (!q.text) q.text = q.label;
-    if (q._info) q.text = `${q.text}\n\n${q._info}`;                // what the interviewer tells the candidate
+    if (q._info) q.info = q._info;                                   // what the interviewer tells the candidate
     delete q._kind; delete q._num; delete q._title; delete q._info; delete q._base;
   }
   c.clarifyingFacts = parseClarifying(c._clar, w);

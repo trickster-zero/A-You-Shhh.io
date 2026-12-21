@@ -6,7 +6,7 @@ async function loadProjects() {
       <h3>${p.title}</h3>
       <p>${p.description}</p>
       <div class="tags">${p.tags.map(t => `<span>${t}</span>`).join('')}</div>
-      ${p.link ? `<div class="links"><a href="${p.link}" target="_blank" rel="noopener">View →</a></div>` : ''}
+      ${p.link ? `<div class="links"><a href="${p.link}"${/^https?:/.test(p.link) ? ' target="_blank" rel="noopener"' : ''}>View →</a></div>` : ''}
     </div>
   `).join('');
 }

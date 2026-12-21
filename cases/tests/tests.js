@@ -1,11 +1,11 @@
 // Tests for the case practice app. Fixtures are fictional and built in code; no PDFs are used.
 // Browser: cases/index.html?test     Node: node cases/tests/tests.js
-import { buildPages, groupLines } from '../js/pdf-import.js?v=20261212c';
-import { ocrItems, needsOcr } from '../js/ocr.js?v=20261212c';
-import { parseCasebook, splitCases, matchByKeywords } from '../js/parser.js?v=20261212c';
-import * as engine from '../js/engine.js?v=20261212c';
-import { createStore, memoryStorage, buildProgressExport } from '../js/store.js?v=20261212c';
-import { frameworkText, newFramework } from '../js/app.js?v=20261212c';
+import { buildPages, groupLines } from '../js/pdf-import.js?v=20261221a';
+import { ocrItems, needsOcr } from '../js/ocr.js?v=20261221a';
+import { parseCasebook, splitCases, matchByKeywords } from '../js/parser.js?v=20261221a';
+import * as engine from '../js/engine.js?v=20261221a';
+import { createStore, memoryStorage, buildProgressExport } from '../js/store.js?v=20261221a';
+import { frameworkText, newFramework } from '../js/app.js?v=20261221a';
 
 /* ---------- fictional fixture: a two-column casebook, 3 pages ---------- */
 const W = 612, H = 792;
@@ -147,8 +147,9 @@ export async function runTests({ render = null } = {}) {
     check('after answer', step({ type: 'submitAnswer', text: 'Roughly ten thousand' }), ['9,600', '320,000', '1.9 million', 'premium model'], ['Now let us look at revenue']);
     check('question 2', step({ type: 'next' }), ['9,600', '320,000', '1.9 million', 'Use the average price', '2,000', 'premium model']);
     step({ type: 'submitAnswer', text: 'About two million' });
-    check('behavioral', step({ type: 'next' }), ['9,600', '320,000', '1.9 million', 'premium model', 'Households drive demand'], ['changed your mind']);
-    step({ type: 'submitBehavioral', text: 'A story.' });
+    // Behavioral questions are skipped: the case goes straight to the recommendation.
+    check('recommendation', step({ type: 'next' }), ['9,600', '320,000', '1.9 million', 'premium model', 'Households drive demand', 'changed your mind']);
+    if (s.stage !== 'recommendation') problems.push(`after the last question the stage is ${s.stage}, not recommendation`);
     check('debrief', step({ type: 'submitRecommendation', text: 'Enter the market.' }), ['9,600', '320,000', '1.9 million', 'Households drive demand'], ['premium model']);
     check('reveal', step({ type: 'reveal' }), [], ['9,600', '320,000', '1.9 million', 'Households drive demand']);
     // Skip reveals everything at once.

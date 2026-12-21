@@ -1,11 +1,11 @@
 // UI wiring only. Rules live in engine.js, parsing in parser.js, storage in store.js.
 // During a session the page is built only from engine.view(), so it can't show anything early.
-import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261212c';
-import { parseCasebook } from './parser.js?v=20261212c';
-import * as engine from './engine.js?v=20261212c';
-import { createStore } from './store.js?v=20261212c';
-import { createSpeech } from './speech.js?v=20261212c';
-import { recordingSupported, startRecording, listRecordings, deleteRecording, forgetRecordings, fileNameFor } from './recorder.js?v=20261212c';
+import { readPdf, buildPages, sourceIdFor, rememberPdf, recallPdf, openPdf, renderPageImage, forgetPdfs } from './pdf-import.js?v=20261221a';
+import { parseCasebook } from './parser.js?v=20261221a';
+import * as engine from './engine.js?v=20261221a';
+import { createStore } from './store.js?v=20261221a';
+import { createSpeech } from './speech.js?v=20261221a';
+import { recordingSupported, startRecording, listRecordings, deleteRecording, forgetRecordings, fileNameFor } from './recorder.js?v=20261221a';
 
 /* ======================= DOM helpers ======================= */
 export function h(tag, attrs = {}, kids = []) {
@@ -50,6 +50,7 @@ function textForm({ id, label, multiline = false, submit, onSubmit, note, primar
 }
 
 /* ======================= Session view (pure render of engine.view) ======================= */
+const topicName = id => engine.TOPICS.find(t => t.id === id)?.label || id;
 const KIND_LABEL = { hint: 'Hint', data: 'Data', fact: 'Clarification', transition: 'Transition', recommendation: 'Recommendation', behavioral: 'Behavioral', question: 'Question', prompt: 'Prompt' };
 
 /**
@@ -91,8 +92,9 @@ export function renderView(v, on = {}, ui = {}) {
         btn('Show prompt', () => mat.select('facts', true), { class: 'btn btn-quiet btn-small' })
       ]);
     }
+    const topic = entry.topics?.length ? ` · ${entry.topics.map(topicName).join(', ')}` : '';
     return h('li', { class: `msg ${mine ? 'msg-you' : 'msg-interviewer'} kind-${entry.kind}` }, [
-      h('p', { class: 'who' }, mine ? 'You' : `Interviewer${KIND_LABEL[entry.kind] ? ` · ${KIND_LABEL[entry.kind]}` : ''}`),
+      h('p', { class: 'who' }, mine ? `You${topic}` : `Interviewer${KIND_LABEL[entry.kind] ? ` · ${KIND_LABEL[entry.kind]}` : ''}${topic}`),
       h('p', { class: 'msg-text' }, entry.text)
     ]);
   }));
@@ -109,6 +111,7 @@ export function renderView(v, on = {}, ui = {}) {
   if (v.stage === 'done' && v.score) root.append(scorePanel(v));
   if (v.reveal) root.append(revealPanel(v));
   if (v.stage === 'done') root.append(rubric(v, on, true));
+  if (ended) root.append(downloadPanel(on, ui));
   return root;
 }
 
@@ -156,6 +159,7 @@ function material(v, on, ui) {
     }
     const e = t.ex;
     const fig = h('figure', { class: 'exhibit fit-width', 'data-n': e.n, 'data-page': e.page ?? '' }, [
+      e.question?.text && !/^exhibit\s*#?\s*\d+\b/i.test(e.question.text) ? h('div', { class: 'exhibit-question' }, [h('p', { class: 'who' }, `${e.question.label} · for Exhibit ${e.n}`), h('p', { class: 'exhibit-question-text' }, e.question.text)]) : null,
       h('div', { class: 'exhibit-tools' }, [
         h('span', { class: 'exhibit-name' }, [h('strong', {}, `Exhibit ${e.n}`), e.page ? ` · PDF page ${e.page}` : '']),
         btn('Fit height', () => { const w = fig.classList.toggle('fit-width'); fitBtn.textContent = w ? 'Fit height' : 'Fit width'; }, { class: 'btn btn-quiet btn-small' }),
@@ -219,6 +223,16 @@ function trail(v) {
   }, names[i])));
 }
 
+/* Clarifying questions by topic: GBOT first, then any other area you've asked about. */
+function topicChecklist(v) {
+  const asked = new Set(v.clarify?.asked || []);
+  const list = (v.clarify?.topics || []).filter(t => t.gbot || asked.has(t.id));
+  return h('div', { class: 'topic-check' }, [
+    h('p', { class: 'field-note' }, 'Topics you have asked about. Most interviews start with GBOT: geography, business model, objective, timeline.'),
+    h('ul', { class: 'topic-list' }, list.map(t => h('li', { class: asked.has(t.id) ? 'is-done' : '' }, [asked.has(t.id) ? '✓ ' : '', t.label])))
+  ]);
+}
+
 function controls(v, on, ui = {}) {
   switch (v.stage) {
     case 'intro':
@@ -227,11 +241,12 @@ function controls(v, on, ui = {}) {
           h('p', {}, 'Have what you need? Move on to your framework.'),
           btn('Ready to structure', () => on.toFramework?.(), { class: 'btn btn-primary' })
         ]),
-        textForm({ id: 'ask', label: 'Ask a clarifying question', submit: 'Ask', onSubmit: t => on.ask?.(t), primary: true })
+        textForm({ id: 'ask', label: 'Ask a clarifying question', submit: 'Ask', onSubmit: t => on.ask?.(t), primary: true }),
+        topicChecklist(v)
       ];
     case 'framework':
       return [
-        h('div', { class: 'fw-timer', id: 'fw-timer', role: 'timer', 'aria-live': 'off' }, [h('span', { class: 'fw-timer-label' }, 'Framework time'), h('strong', { class: 'fw-timer-value' }, '')]),
+        stepTimer('Framework time'),
         frameworkForm(on, ui),
         recBlock('framework', on, ui),
         hintBlock(v, v.framework.hintAvailable, 'Framework hint', () => on.hint?.()),
@@ -242,12 +257,15 @@ function controls(v, on, ui = {}) {
         const last = v.progress.index >= v.progress.total - 1;
         return [h('div', { class: 'row' }, btn(last ? 'Continue' : 'Next question', () => on.next?.(), { class: 'btn btn-primary', 'data-primary': '1' }))];
       }
+      const storm = v.current.kind === 'brainstorm';
       return [
+        storm ? stepTimer('Brainstorm time') : null,
         h('p', { class: 'step-label' }, `${v.current.label} · step ${v.progress.index + 1} of ${v.progress.total}`),
         textForm({ id: 'ask', label: v.current.canAskData ? 'Ask for data or clarification' : 'Ask a clarifying question', submit: 'Ask', onSubmit: t => on.ask?.(t), note: 'Numbers are given only when you ask for them.' }),
         hintBlock(v, v.current.hintsLeft > 0, `Hint (${v.current.hintsLeft} left)`, () => on.hint?.()),
-        textForm({ id: 'answer', label: 'Your answer', multiline: true, submit: 'Submit answer', onSubmit: t => on.submitAnswer?.(t), primary: true })
-      ];
+        textForm({ id: 'answer', label: 'Your answer', multiline: true, submit: 'Submit answer', onSubmit: t => on.submitAnswer?.(t), primary: true }),
+        storm ? recBlock('brainstorm', on, ui) : null
+      ].filter(Boolean);
     case 'behavioral':
       return [
         textForm({ id: 'behavioral', label: 'Your response', multiline: true, submit: 'Submit response', onSubmit: t => on.submitBehavioral?.(t), primary: true }),
@@ -364,7 +382,9 @@ function frameworkForm(on, ui) {
 }
 
 /* ---------- audio recording ---------- */
-const KIND_NAME = { framework: 'framework', recommendation: 'recommendation' };
+const KIND_NAME = { framework: 'framework', recommendation: 'recommendation', brainstorm: 'brainstorm' };
+const KIND_TITLE = { framework: 'Framework', recommendation: 'Recommendation', brainstorm: 'Brainstorm' };
+const stepTimer = name => h('div', { class: 'fw-timer', id: 'fw-timer', role: 'timer', 'aria-live': 'off', 'data-name': name }, [h('span', { class: 'fw-timer-label' }, name), h('strong', { class: 'fw-timer-value' }, '')]);
 const clock = sec => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
 
 function recBlock(kind, on, ui) {
@@ -386,7 +406,7 @@ function recList(ui, kind = null) {
   const list = (ui.rec?.list || []).filter(x => !kind || x.kind === kind);
   if (!list.length) return null;
   return h('ul', { class: 'rec-list', 'aria-label': 'Your recordings' }, list.map(x => h('li', {}, [
-    h('p', { class: 'rec-meta' }, `${x.kind === 'framework' ? 'Framework' : 'Recommendation'} · ${clock(x.seconds || 0)} · ${new Date(x.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`),
+    h('p', { class: 'rec-meta' }, `${KIND_TITLE[x.kind] || 'Recording'} · ${clock(x.seconds || 0)} · ${new Date(x.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`),
     h('audio', { controls: true, preload: 'metadata', src: x.url }),
     h('a', { class: 'btn btn-quiet btn-small', href: x.url, download: x.name }, 'Download')
   ])));
@@ -426,6 +446,21 @@ function rubric(v, on, readOnly = false) {
       : btn('Save and finish', () => on.finish?.(), { class: 'btn btn-primary', 'data-primary': '1' })));
   }
   return box;
+}
+
+function downloadPanel(on, ui) {
+  const box = h('textarea', { id: 'reflection', rows: 5, placeholder: 'What went well, what you would do differently, what to practise next…', value: ui.reflection || '' });
+  box.addEventListener('input', () => on.reflection?.(box.value));
+  const status = h('p', { class: 'status', role: 'status' });
+  return h('section', { class: 'panel download', 'aria-labelledby': 'download-title' }, [
+    h('h2', { class: 'display', id: 'download-title' }, 'Keep a copy of this case'),
+    h('p', { class: 'field-note' }, 'One file with the case, everything you typed, your recordings and your reflection. It opens in any browser.'),
+    h('div', { class: 'download-row' }, [
+      h('div', { class: 'field reflection-field' }, [h('label', { for: 'reflection' }, 'Self reflection (optional)'), box]),
+      btn('Download case file', async () => { status.textContent = 'Preparing your file…'; try { await on.download?.(box.value); status.textContent = 'Downloaded.'; } catch (err) { status.textContent = `The file couldn't be made: ${err?.message || err}`; } }, { class: 'btn btn-primary download-btn' })
+    ]),
+    status
+  ]);
 }
 
 function scorePanel(v) {
@@ -803,22 +838,55 @@ function renderTagForm(c, { then, required = null }) {
 }
 
 /* ---------- session ---------- */
+const BEHAVIORAL = /\bbehaviou?ral\b|\bfit question\b|tell me about a time/i;
 function beginSession(id) {
-  const c = engine.applyTags(app.store.getCase(id), app.store.tags(id));
-  const { state, out } = engine.start(c, { mode: app.store.settings().mode, at: now() });
-  app.session = { c, state, tab: 'facts', seenExhibits: 0, notes: app.store.notes(id), lastStage: null,
+  const raw = engine.applyTags(app.store.getCase(id), app.store.tags(id));
+  // Behavioral questions are left out of practice.
+  const c = { ...raw, behavioral: '', questions: raw.questions.filter(q => !BEHAVIORAL.test(`${q.label} ${String(q.text || '').slice(0, 120)}`)) };
+  app.speech.stop();
+  app.session = { c, state: null, started: false, tab: 'facts', seenExhibits: 0, notes: app.store.notes(id), lastStage: null,
+    reflection: loadReflection(id),
     framework: newFramework(), rec: { supported: recordingSupported(), active: null, startedAt: 0, list: [], error: '' }, recorder: null };
-  renderSession();
-  refreshRecordings();
-  speakAll(out);
+  renderStartScreen();
 }
+
+/* A clear screen before the case: one button to start, and a choice to have the prompt read out. */
+function renderStartScreen() {
+  const ses = app.session;
+  const { c } = ses;
+  const meta = [[c.industry, c.type].filter(Boolean).join(' | '), c.caseNumber && `Case ${c.caseNumber}`, c.difficulty && `Difficulty ${c.difficulty}`].filter(Boolean);
+  const read = h('input', { type: 'checkbox', id: 'read-prompt', checked: app.speech.supported && app.store.settings().readPrompt !== false ? true : null, disabled: app.speech.supported ? null : true });
+  const go = () => {
+    const readIt = read.checked;
+    app.store.setSettings({ readPrompt: readIt });
+    const { state, out } = engine.start(ses.c, { mode: app.store.settings().mode, at: now() });
+    ses.state = state; ses.started = true;
+    renderSession();
+    refreshRecordings();
+    if (readIt) { if (!app.speech.enabled) { app.speech.setEnabled(true); app.store.setSettings({ readAloud: true }); } speakAll(out); }
+  };
+  const start = btn('Start case', go, { class: 'btn btn-primary btn-start', 'data-primary': '1' });
+  main.classList.add('wrap-wide');
+  document.body.classList.add('in-session');
+  main.replaceChildren(h('section', { class: 'start-screen', 'aria-labelledby': 'start-title' }, [
+    h('p', { class: 'eyebrow' }, meta.join(' · ')),
+    h('h1', { class: 'display', id: 'start-title' }, c.title || 'Untitled case'),
+    h('p', { class: 'start-note' }, 'Take a breath. The prompt appears when you start, and the clock is yours.'),
+    start,
+    h('div', { class: 'field check start-choice' }, [read, h('label', { for: 'read-prompt' }, 'Read the prompt out loud')]),
+    btn('Back to cases', () => renderLibrary(), { class: 'btn btn-quiet btn-small' })
+  ]));
+  start.focus();
+}
+const reflectionKey = id => `case-reflection:${id}`;
+function loadReflection(id) { try { return localStorage.getItem(reflectionKey(id)) || ''; } catch { return ''; } }
 
 function act(type, extra = {}) {
   if (!app.session) return;
   const { c, state } = app.session;
   const { state: next, out } = engine.dispatch(c, state, { type, ...extra, at: now() });
   if (next === state) return;
-  if (app.session.recorder && ['submitFramework', 'skipFramework', 'submitRecommendation', 'skip'].includes(type)) stopRecording();
+  if (app.session.recorder && ['submitFramework', 'skipFramework', 'submitAnswer', 'next', 'submitRecommendation', 'skip'].includes(type)) stopRecording();
   app.session.state = next;
   if (next.stage === 'done' && state.stage !== 'done') {
     app.store.recordAttempt(c.id, { status: 'completed', startedAt: next.startedAt, finishedAt: next.finishedAt, score: engine.score(c, next) });
@@ -848,6 +916,8 @@ const handlers = {
   finish: () => act('finish'),
   skip: () => act('skip'),
   exit: () => renderLibrary(),
+  reflection: text => { if (!app.session) return; app.session.reflection = text; try { localStorage.setItem(reflectionKey(app.session.c.id), text); } catch {} },
+  download: text => downloadCase(text),
   tab: id => { if (app.session) app.session.tab = id; },
   notes: text => { if (!app.session) return; app.session.notes = text; clearTimeout(app.notesTimer); app.notesTimer = setTimeout(() => saveNotes(), 400); },
   expand: n => openViewer(n),
@@ -897,6 +967,50 @@ async function stopRecording() {
   if (app.session === ses) { renderSession(); refreshRecordings(); }
 }
 
+/* ---------- the case file: one HTML page with the case, your work, your recordings and your reflection ---------- */
+const esc = t => String(t ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
+const blobToDataUrl = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+async function downloadCase(reflection = '') {
+  const ses = app.session;
+  if (!ses) return;
+  const { c, state } = ses;
+  const v = engine.view(c, state);
+  let clips = [];
+  try { clips = ses.rec.supported ? await listRecordings(c.id) : []; } catch { clips = []; }
+  const audio = [];
+  for (const r of clips.slice().reverse()) audio.push({ kind: KIND_TITLE[r.kind] || r.kind, at: r.at, seconds: r.seconds, src: await blobToDataUrl(r.blob) });
+  const p = t => `<p>${esc(t).replace(/\n/g, '<br>')}</p>`;
+  const meta = [[c.industry, c.type].filter(Boolean).join(' | '), c.caseNumber && `Case ${c.caseNumber}`, c.difficulty && `Difficulty ${c.difficulty}`].filter(Boolean).join(' · ');
+  const log = state.log.map(e => {
+    const who = e.who === 'you' ? 'You' : `Interviewer${KIND_LABEL[e.kind] ? ` · ${KIND_LABEL[e.kind]}` : ''}`;
+    const topic = e.topics?.length ? ` · ${e.topics.map(topicName).join(', ')}` : '';
+    const body = e.kind === 'exhibit' ? `Exhibit ${e.n}${e.page ? ` (PDF page ${e.page})` : ''}${e.text ? `: ${e.text}` : ''}` : e.text;
+    return `<li class="${e.who}"><b>${esc(who + topic)}</b>${p(body)}</li>`;
+  }).join('');
+  const sc = v.score ? `<p><b>Score:</b> ${v.score.points} of ${v.score.max} points (${v.score.pct}%)</p>` : '';
+  const ans = (v.debrief?.questions || c.questions.map(q => ({ label: q.label || `Question ${q.n}`, text: q.text, yourAnswer: state.answers.q[q.n] || '' })))
+    .map(q => `<h3>${esc(q.label)}</h3>${p(q.text)}<div class="mine"><b>Your answer</b>${p(q.yourAnswer || '(no answer)')}</div>${c.questions.find(x => (x.label || '') === q.label)?.answer ? `<details><summary>Case answer</summary>${p(c.questions.find(x => (x.label || '') === q.label).answer)}</details>` : ''}`).join('');
+  const rec = audio.length ? audio.map(a => `<figure><figcaption>${esc(a.kind)} · ${esc(clock(a.seconds || 0))} · ${esc(new Date(a.at).toLocaleString())}</figcaption><audio controls src="${a.src}"></audio></figure>`).join('') : '<p>No recordings.</p>';
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(c.title)} · case practice</title>
+<style>body{font:16px/1.6 -apple-system,"Segoe UI",Inter,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;color:#1d2128;background:#f8f5ef}h1{font-family:Georgia,serif;font-weight:400;margin:4px 0 0}h2{font-family:Georgia,serif;font-weight:400;border-top:1px solid #d4ccbe;padding-top:18px;margin-top:32px}.meta{color:#5d636c;font-size:.85rem;letter-spacing:.08em;text-transform:uppercase}ol{padding-left:0;list-style:none}li{padding:8px 12px;margin:8px 0;border-left:3px solid #8a5a2b;background:#fff}li.you{border-color:#1f5f99}li b{font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;color:#5d636c}.mine{border-left:3px solid #1f5f99;background:#fff;padding:6px 12px}audio{width:100%}figure{margin:12px 0}figcaption{font-size:.85rem;color:#5d636c}details{margin:8px 0}</style></head><body>
+<p class="meta">${esc(meta)}</p><h1>${esc(c.title)}</h1><p class="meta">Practised ${esc(new Date(state.startedAt || Date.now()).toLocaleString())}</p>
+<h2>Prompt</h2>${p(c.prompt)}
+<h2>Your framework</h2>${p(state.answers.framework || frameworkText(ses.framework) || '(none shared)')}
+<h2>Your answers</h2>${ans}
+<h2>Your recommendation</h2>${p(state.answers.recommendation || '(none given)')}
+${c.recommendation ? `<details><summary>The case's recommendation</summary>${p(c.recommendation)}</details>` : ''}
+${sc}
+<h2>Self reflection</h2>${p(reflection || '(none written)')}
+<h2>Your recordings</h2>${rec}
+<h2>Full conversation</h2><ol>${log}</ol>
+${ses.notes ? `<h2>Your notes</h2>${p(ses.notes)}` : ''}
+</body></html>`;
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  const a = h('a', { href: url, download: `${(c.title || 'case').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-practice.html` });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
 function saveNotes() {
   const s = app.session;
   if (!s) return;
@@ -905,6 +1019,7 @@ function saveNotes() {
 
 function renderSession() {
   const ses = app.session;
+  if (!ses.started) return renderStartScreen();
   const { c, state } = ses;
   const activeId = document.activeElement?.id;
   // Keep half-typed text (an answer you were drafting while you asked for data) across the re-render.
@@ -918,10 +1033,10 @@ function renderSession() {
   if (v.stage === 'framework' && ses.lastStage !== 'framework') ses.tab = 'framework';
   if (ses.lastStage === 'framework' && v.stage !== 'framework' && ses.tab === 'framework') ses.tab = 'facts';
   ses.lastStage = v.stage;
-  // Framework timer: starts 3 seconds after the framework step opens and stops when you leave it.
-  if (v.stage === 'framework' && ses.fwStart == null) ses.fwStart = Date.now() + 3000;
-  if (v.stage !== 'framework' && ses.fwStart != null && ses.fwEnd == null) ses.fwEnd = Date.now();
-  const view = renderView(v, handlers, { tab: ses.tab, notes: ses.notes, framework: ses.framework, rec: ses.rec, promptOpen: ses.promptOpen });
+  // Step timer for the framework and for brainstorms: starts 3 seconds after the step opens, stops when you leave it.
+  const timerKey = v.stage === 'framework' ? 'framework' : v.stage === 'question' && v.phase === 'ask' && v.current?.kind === 'brainstorm' ? `q${v.current.n}` : null;
+  if (timerKey !== ses.timerKey) { ses.timerKey = timerKey; ses.timerStart = timerKey ? Date.now() + 3000 : null; }
+  const view = renderView(v, handlers, { tab: ses.tab, notes: ses.notes, framework: ses.framework, rec: ses.rec, promptOpen: ses.promptOpen, reflection: ses.reflection });
   main.classList.add('wrap-wide');
   document.body.classList.add('in-session');
   main.replaceChildren(view);
@@ -939,14 +1054,15 @@ function renderSession() {
 function runFwTimer(ses) {
   clearInterval(app.fwTimer);
   const el = document.getElementById('fw-timer');
-  if (!el || ses.fwStart == null || ses.fwEnd != null) return;
+  if (!el || ses.timerStart == null) return;
+  const name = el.dataset.name || 'Time';
   const val = el.querySelector('.fw-timer-value'), label = el.querySelector('.fw-timer-label');
   const tick = () => {
     if (!el.isConnected) { clearInterval(app.fwTimer); return; }
-    const ms = Date.now() - ses.fwStart;
+    const ms = Date.now() - ses.timerStart;
     if (ms < 0) { label.textContent = 'Timer starts in'; val.textContent = String(Math.ceil(-ms / 1000)); el.classList.add('is-waiting'); return; }
     const t = Math.floor(ms / 1000);
-    label.textContent = 'Framework time'; el.classList.remove('is-waiting');
+    label.textContent = name; el.classList.remove('is-waiting');
     val.textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
   };
   tick();
@@ -966,12 +1082,10 @@ function speechBar() {
   const rate = h('select', { id: 'rate', onchange: e => { s.setRate(e.target.value); app.store.setSettings({ rate: +e.target.value }); } },
     [0.8, 1, 1.2, 1.5].map(r => h('option', { value: String(r), selected: settings.rate === r ? true : null }, `${r}×`)));
   const on = h('input', { type: 'checkbox', id: 'read-toggle', checked: s.enabled ? true : null, onchange: e => { s.setEnabled(e.target.checked); app.store.setSettings({ readAloud: e.target.checked }); updateSpeechBar(s.state); } });
-  ui.caption = h('p', { class: 'caption' }, '');
   const bar = h('div', { class: 'speech-bar', role: 'group', 'aria-label': 'Read aloud' }, s.supported ? [
     h('div', { class: 'field check' }, [on, h('label', { for: 'read-toggle' }, 'Read aloud')]),
     ui.play, ui.pause, ui.resume, ui.stop,
-    h('div', { class: 'field inline' }, [h('label', { for: 'rate' }, 'Speed'), rate]),
-    ui.caption
+    h('div', { class: 'field inline' }, [h('label', { for: 'rate' }, 'Speed'), rate])
   ] : [h('p', { class: 'banner' }, "This browser can't read text aloud, so the interviewer's lines appear as text only.")]);
   updateSpeechBar(s.state);
   return bar;
@@ -1075,7 +1189,7 @@ function reopenPrompt(c) {
 /* ---------- ?test ---------- */
 async function runBrowserTests() {
   main.replaceChildren(h('p', { class: 'loading' }, 'Running tests…'));
-  const { runTests } = await import('../tests/tests.js?v=20261212c');
+  const { runTests } = await import('../tests/tests.js?v=20261221a');
   const results = await runTests({ render: v => renderView(v, {}) });
   const passed = results.filter(r => r.pass).length;
   main.replaceChildren(
