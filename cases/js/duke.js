@@ -561,11 +561,31 @@ export function parseDardenCasebook(pages, { source = { id: 'local', name: 'case
     }
     if (!cur || !head) { if (cur && lines.some(t => /^interviewer feedback form/i.test(t))) cur._mode = 'skip'; continue; }
     if (!cur.caseNumber) cur.caseNumber = String(+head[1].replace(/\s/g, ''));
-    readDardenPage(cur, p, lines.filter(t => !DARDEN_HEAD.test(t) && !DARDEN_NOISE.test(t) && !DARDEN_COVER.test(t) && !PAGE_NO.test(t)));
+    const raw = pageLines(p);
+    const panel = raw.find(l => /^behaviou?ral\b/i.test(l.text.trim()) && l.x > p.width * 0.55);
+    const kept = panel ? raw.filter(l => l.x < panel.x - 10).map(l => l.text.trim()).filter(Boolean) : lines;
+    readDardenPage(cur, p, kept.filter(t => !DARDEN_HEAD.test(t) && !DARDEN_NOISE.test(t) && !DARDEN_COVER.test(t) && !PAGE_NO.test(t)));
   }
   const done = cases.map(c => {
     // An exhibit never followed by a question becomes a step of its own.
     for (const e of c._pendingEx) { const q = step(c, 'exhibit', e.n, e.title); e._q = q; if (!q.text && c._ask) { q.text = c._ask; c._ask = ''; } }
+    if (!c.prompt) {
+      // No "Prompt" heading: the text under the title is the prompt. In some files that text reads after the
+      // clarifying facts, so a fact that runs into a sentence about the client is split there.
+      let loose = typeof c._loose === 'string' ? c._loose.replace(/\(see the next page[^)]*\)/i, '').trim() : '';
+      if (!loose && c.title) {
+        const name = c.title.split(/\s+/)[0];
+        for (let i = 0; i < c._clar.length; i++) {
+          // The last place where a sentence about the client starts and runs on for a paragraph.
+          const re = new RegExp(`\\s${name}\\b[^.?]{0,60}?\\b(?:is|was|has|makes|manufactures|sells|operates|owns|runs)\\b`, 'gi');
+          let at = -1, m;
+          while ((m = re.exec(c._clar[i]))) if (c._clar[i].length - m.index > 150) at = m.index;
+          if (at > 0) { loose = c._clar[i].slice(at).replace(/\(see the next page[^)]*\)/i, '').trim(); c._clar[i] = c._clar[i].slice(0, at).trim(); break; }
+        }
+      }
+      if (loose) { c.prompt = loose; c.warnings.push('No "Prompt" heading: the text under the title was used as the prompt.'); }
+    }
+    delete c._loose;
     c.type = c.type || guessType(c);
     for (const k of ['_firm', '_round', '_mode', '_q', '_pendingEx', '_ask']) delete c[k];
     return finish(c);
@@ -640,6 +660,10 @@ function readDardenPage(c, p, lines) {
     }
     switch (c._mode) {
       case 'behavioral': break;                                    // behavioral questions are left out
+      case null: case undefined:
+        // Text under the title with no heading of its own: kept, and used as the prompt if the case has no "Prompt".
+        if (!c.questions.length && !/^\(?see the next page/i.test(t) && !/^[A-Z0-9\s&.,'’\-]{2,50}$/.test(t) && letters(t) !== letters(c.title)) c._loose = joinText(c._loose || '', t);
+        break;
       case 'clar':
         if (/^note\s*:/i.test(t)) break;
         if (/^(?:your|our) client\b/i.test(t)) { c._mode = 'prompt'; add('prompt', t); break; }   // a prompt with no heading
@@ -649,7 +673,7 @@ function readDardenPage(c, p, lines) {
           const last = c._clar[c._clar.length - 1];
           // A wrapped line continues the item above; a new sentence starting with a capital starts a new fact.
           if (dm) c._clar.push(`Q: ${dm[1].trim()}? ${dm[2]}`);
-          else if (last && (!/[.!]$/.test(last) || /^[a-z(]/.test(t))) c._clar[c._clar.length - 1] = joinText(last, t);
+          else if (last && !/^[•●▪\-–]\s/.test(raw) && (!/[.!)]$/.test(last) || /^[a-z(]/.test(t))) c._clar[c._clar.length - 1] = joinText(last, t);
           else { const topic = t.split(/[,.;(]/)[0].split(/\s+/).slice(0, 6).join(' '); c._clar.push(`Q: ${topic}? ${t}`); }
         }
         break;
